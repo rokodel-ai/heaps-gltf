@@ -1,8 +1,15 @@
 // The test files beside their reference images. The index (build/gallery-index.json) is written
-// by `node tools/run.mjs web`; the drawing is done by Gallery.hx (window.heapsGltf).
+// by `node tools/run.mjs web` (or `site`, a copy to publish); the drawing is done by Gallery.hx
+// (window.heapsGltf).
 "use strict";
 
-const state = { tab: "samples", index: null, list: [], cards: new Map(), drawn: 0, asked: 0, notes: {}, view: null };
+// The repository's root, two folders up from this page: the index's paths start at it. The page
+// works at a server's root (run.mjs web) and below one (GitHub Pages).
+const ROOT = new URL("../../", location.href).href;
+const at = (path) => (path && path.startsWith("/") ? ROOT + path.slice(1) : path);
+
+// notesSaved: the local server keeps notes (run.mjs web); a published copy has nowhere to.
+const state = { tab: "samples", index: null, list: [], cards: new Map(), drawn: 0, asked: 0, notes: {}, notesSaved: false, view: null };
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
 	const e = Object.assign(document.createElement(tag), props);
@@ -31,7 +38,7 @@ const heaps = new Promise((resolve) => {
 });
 
 // A file's key: its path under the samples folder. Notes and links use it.
-const keyOf = (variant) => variant.url.replace(/^\/test\/samples\//, "");
+const keyOf = (variant) => variant.url.replace(/^.*?\/test\/samples\//, "");
 
 // The background the reference was taken on: the Asset Generator's animations on violet, its
 // stills on light grey; the sample models on the page's grey.
@@ -311,7 +318,7 @@ function saveNote() {
 	clearTimeout(saveTimer);
 	$("v-saved").textContent = "(not saved yet)";
 	saveTimer = setTimeout(async () => {
-		const res = await fetch("/review-notes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key, text }) });
+		const res = await fetch(`${ROOT}review-notes`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key, text }) });
 		$("v-saved").textContent = res.ok ? "(saved)" : "(could not be saved)";
 	}, 400);
 }
@@ -335,19 +342,36 @@ window.reviewCapture = async (tab, names, json) => {
 		}
 		const times = a.duration > 0 ? [0, 0.25, 0.5, 0.75].map((f) => f * a.duration) : [0];
 		const r = times.length > 1 ? await h.capture(item.current.url, item.camera, bg, 400, times, first, look) : a;
-		await Promise.all(r.pngs.map((p, i) => fetch(`/review-capture/${item.name}_${i}.png`, { method: "POST", body: p })));
+		await Promise.all(r.pngs.map((p, i) => fetch(`${ROOT}review-capture/${item.name}_${i}.png`, { method: "POST", body: p })));
 		out.push({ name: item.name, group: item.group, ref: item.reference, duration: r.duration, n: r.pngs.length, warnings: r.warnings, animations: r.animations });
 	}
 	const text = JSON.stringify(out);
-	await fetch(`/review-capture/${json}`, { method: "POST", body: `data:image/png;base64,${btoa(String.fromCharCode(...new TextEncoder().encode(text)))}` });
+	await fetch(`${ROOT}review-capture/${json}`, { method: "POST", body: `data:image/png;base64,${btoa(String.fromCharCode(...new TextEncoder().encode(text)))}` });
 	return out.filter((o) => o.error).map((o) => `${o.name}: ${o.error.slice(0, 200)}`);
 };
 
 // ---- Start ----
 
 async function main() {
-	state.index = await (await fetch("/build/gallery-index.json")).json();
-	state.notes = await fetch("/review-notes").then((r) => (r.ok ? r.json() : {}), () => ({}));
+	const index = await (await fetch(`${ROOT}build/gallery-index.json`)).json();
+	for (const s of index.samples) {
+		s.reference = at(s.reference);
+		for (const v of s.variants) v.url = at(v.url);
+	}
+	for (const g of index.generator)
+		for (const m of g.models) {
+			m.url = at(m.url);
+			m.reference = at(m.reference);
+		}
+	state.index = index;
+	// A published copy (run.mjs site) has no server to keep notes.
+	const notes = index.published ? null : await fetch(`${ROOT}review-notes`).then((r) => (r.ok && r.headers.get("content-type")?.includes("json") ? r.json() : null), () => null);
+	state.notes = notes ?? {};
+	state.notesSaved = notes != null;
+	if (!state.notesSaved) {
+		document.querySelector(".notes").style.display = "none";
+		document.querySelector('#status option[value="noted"]').remove();
+	}
 	const tabs = [
 		["samples", "Sample models"],
 		["positive", "Asset Generator"],

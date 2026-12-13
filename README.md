@@ -13,6 +13,14 @@ Every Khronos glTF test model it can read is checked against an independent glTF
 triangles Heaps draws, at rest and through each animation, must be where glTF puts them. See
 [Tests](#tests).
 
+**[The gallery](https://rokodel-ai.github.io/heaps-gltf/)** shows every test file in the browser:
+the reference picture beside what heaps-gltf draws, live, with the test result. It is built and
+published by CI on each push to `main`.
+
+> **This project is written entirely by AI.** The code, the tests, the gallery and this README were
+> written by Claude (Anthropic's AI model) in Claude Code, directed and reviewed by a person. No line
+> was written by hand.
+
 ## Use
 
 Add the library and turn on the resource converter in the game's `.hxml`:
@@ -149,6 +157,7 @@ node tools/run.mjs fetch     # the Khronos test files, once (~300 MB, into test/
 node tools/run.mjs test      # build and run every test; a window opens while they run
 node tools/run.mjs js        # the converter on node and on HashLink: the same output for every file
 node tools/run.mjs web       # the runtime in a browser (WebGL): the gallery and the runtime check
+node tools/run.mjs site      # the gallery as static files to publish, in build/site/ (after test)
 node tools/run.mjs all       # fetch if needed, build the command-line tool, run the tests and js
 ```
 
@@ -158,7 +167,7 @@ node tools/run.mjs all       # fetch if needed, build the command-line tool, run
   heaps-gltf draws, with the test result; select a card to turn it in a live viewer beside the
   reference (an animated reference plays in step with it), play its animations, move its morph
   sliders, and step through the files with ← and →. Notes typed under a file are kept in
-  `test/review-notes.json`. Files that must be refused show the error they get. It draws with
+  `test/review-notes.json` (not in the published gallery). Files that must be refused show the error they get. It draws with
   Heaps' PBR renderer under a grey environment and a sun, at levels measured against the
   references: the Asset Generator's still pictures, its animated ones (dimmer), and the sample
   models' screenshots (tone mapped, as Khronos' viewer does).
@@ -200,6 +209,10 @@ from the same commit as `hlsdl`, the samples fetched, the tests drawn by Mesa's 
 same on every machine, so its goldens are in the repository, in `test/golden-llvmpipe/`. To renew
 them after a change that is meant to change the drawings, run the workflow by hand with "Write the
 goldens", look at the `render` artifact, and commit its `golden-llvmpipe` folder.
+
+On `main`, when the tests pass, the same job writes the gallery with `run.mjs site` (the page, its
+code, the test report and the Khronos files it shows) and publishes it to GitHub Pages:
+https://rokodel-ai.github.io/heaps-gltf/.
 
 `tools/fetch.mjs` pins both repositories to a commit and leaves out any model whose licence forbids
 changes or commercial use. Neither is in this repository.

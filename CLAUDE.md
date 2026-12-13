@@ -23,7 +23,7 @@ file is for an agent changing it.
 | `test/HeapsSide.hx` | Reads back the triangles Heaps draws, skins through Heaps' own palette (split skins too), morphs from the CPU copy |
 | `test/SameOnJs.hx` | The converter for HL and node: `run.mjs js` compares their output for every test file |
 | `test/WebCheck.hx`, `test/web/` | The runtime in a browser: `run.mjs web` serves it on 127.0.0.1:8137 |
-| `test/Gallery.hx`, `test/web/gallery.*` | The gallery: each test file's reference beside heaps-gltf's picture, from `build/gallery-index.json`; PBR under three measured lights (`looks`); notes saved to `test/review-notes.json`; `reviewCapture()` in the page's console writes pictures to `test/out/review/` |
+| `test/Gallery.hx`, `test/web/gallery.*` | The gallery: each test file's reference beside heaps-gltf's picture, from `build/gallery-index.json`; PBR under three measured lights (`looks`); notes saved to `test/review-notes.json`; `reviewCapture()` in the page's console writes pictures to `test/out/review/`. Paths are relative to the page, so it also works below a folder (GitHub Pages); `run.mjs site` writes a copy with `published: true` in its index, which hides the notes |
 
 ## Commands
 
@@ -33,11 +33,13 @@ HEAPS_GLTF_ONLY=UnitTest hl build/test.hl    # one class, after haxe test/test.h
 HEAPS_GLTF_ONLY=RenderTest HEAPS_GLTF_MODELS=Duck hl build/test.hl   # one render, in a second
 node tools/run.mjs js                        # the converter on node and HL: the same output
 node tools/run.mjs web                       # build the gallery and browser check, serve them (stop it after)
+node tools/run.mjs site                      # the gallery as static files, build/site/ (CI publishes it to Pages)
 haxe tools/gltf2hmd.hxml && hl build/gltf2hmd.hl file.glb out.hmd --dump
 ```
 
 Haxe 4.3.7 through lix (`.haxerc`, `haxe_libraries/`), HashLink 1.15. Tests are HL with SDL: they
-need a GPU and open a window.
+open a window, and draw on the GPU or, in CI (`.github/workflows/tests.yml`), on Mesa llvmpipe under
+xvfb, against the goldens in `test/golden-llvmpipe/` (`HEAPS_GLTF_GOLDENS`).
 
 ## Facts that cost time to find
 

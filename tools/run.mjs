@@ -7,12 +7,13 @@
 //   node tools/run.mjs js        the converter on JavaScript (node) and HashLink: the same bytes for every file
 //   node tools/run.mjs web       the test files in a browser, each beside its reference image, and the
 //                                runtime check: serves http://127.0.0.1:8137/test/web/gallery.html
+//   node tools/run.mjs site [dir] the gallery as static files to publish, in build/site/ (after test)
 //   node tools/run.mjs all       fetch if needed, then cli, test and js
 //
 // `test --verbose` prints a line a file with its time. Exits non-zero when anything fails.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -185,11 +186,37 @@ function galleryIndex() {
 	return { samples, generator };
 }
 
-async function web() {
-	step("haxe", ["test/web.hxml"]);
+function buildGallery() {
 	step("haxe", ["test/gallery.hxml"]);
 	mkdirSync(join(root, "build"), { recursive: true });
 	writeFileSync(join(root, "build/gallery-index.json"), JSON.stringify(galleryIndex()));
+}
+
+// The gallery as static files to publish (GitHub Pages): the page, its code and index, the test
+// files, and an index.html that opens the gallery. Run after `test`, so it shows the results.
+function site() {
+	const out = join(root, rest[0] ?? "build/site");
+	if (!fetched()) {
+		console.error("The Khronos test files are not fetched (node tools/run.mjs fetch).");
+		process.exit(1);
+	}
+	if (!existsSync(join(root, "test/out/conformance.md"))) console.warn("No test report (node tools/run.mjs test): the gallery shows every file as not tested.");
+	buildGallery();
+	rmSync(out, { recursive: true, force: true });
+	const copy = (from, to = from) => cpSync(join(root, from), join(out, to), { recursive: true, filter: (p) => !p.endsWith(".fetched") });
+	for (const f of ["gallery.html", "gallery.js", "gallery.css"]) copy(`test/web/${f}`);
+	copy("build/gallery.js");
+	mkdirSync(join(out, "build"), { recursive: true });
+	writeFileSync(join(out, "build/gallery-index.json"), JSON.stringify({ ...galleryIndex(), published: true }));
+	copy("test/samples");
+	writeFileSync(join(out, "index.html"), '<!DOCTYPE html>\n<meta charset="utf-8">\n<title>heaps-gltf</title>\n<meta http-equiv="refresh" content="0; url=test/web/gallery.html">\n<a href="test/web/gallery.html">The heaps-gltf gallery</a>\n');
+	writeFileSync(join(out, ".nojekyll"), "");
+	console.log(`The gallery's files: ${out} (open index.html through a web server)`);
+}
+
+async function web() {
+	step("haxe", ["test/web.hxml"]);
+	buildGallery();
 	const { createServer } = await import("node:http");
 	const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".json": "application/json" };
 	const port = Number(process.env.PORT ?? 8137);
@@ -246,6 +273,9 @@ switch (task) {
 	case "js":
 		js();
 		break;
+	case "site":
+		site();
+		break;
 	case "fetch":
 		fetch();
 		break;
@@ -262,6 +292,6 @@ switch (task) {
 		js();
 		break;
 	default:
-		console.error(`Unknown task "${task}": fetch, test, cli, js or all.`);
+		console.error(`Unknown task "${task}": fetch, test, cli, js, web, site or all.`);
 		process.exit(1);
 }

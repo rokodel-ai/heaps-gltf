@@ -3,7 +3,8 @@ name: Tests
 # Everything `node tools/run.mjs all` runs, on Ubuntu with no GPU: the drawings come from Mesa's
 # software renderer (llvmpipe) in a virtual X display, which draws the same on every machine, so
 # its goldens are kept in test/golden-llvmpipe/. Run it by hand with "Write the goldens" to renew
-# them: the `render` artifact then holds the new ones to look at and commit.
+# them: the `render` artifact then holds the new ones to look at and commit. On main, the gallery
+# (run.mjs site) is published to GitHub Pages when the tests pass.
 
 on:
   push:
@@ -119,3 +120,34 @@ jobs:
 
     - name: The same bytes on HashLink and JavaScript
       run: node tools/run.mjs js
+
+    - name: Write the gallery
+      if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      run: node tools/run.mjs site build/site
+
+    - name: Keep the gallery for GitHub Pages
+      if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      uses: actions/upload-pages-artifact@v3
+      with:
+        path: build/site
+
+  # The gallery, published when the tests on main pass: https://rokodel-ai.github.io/heaps-gltf/
+  gallery:
+    name: Publish the gallery
+    needs: tests
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+
+    steps:
+    - name: Publish to GitHub Pages
+      id: deployment
+      uses: actions/deploy-pages@v4
