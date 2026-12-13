@@ -1,0 +1,121 @@
+name: Tests
+
+# Everything `node tools/run.mjs all` runs, on Ubuntu with no GPU: the drawings come from Mesa's
+# software renderer (llvmpipe) in a virtual X display, which draws the same on every machine, so
+# its goldens are kept in test/golden-llvmpipe/. Run it by hand with "Write the goldens" to renew
+# them: the `render` artifact then holds the new ones to look at and commit.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      goldens:
+        description: Write the goldens (into the render artifact) instead of comparing with them
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # The commit of HashLink that haxe_libraries/hlsdl.hxml names: the native side must match it.
+  HASHLINK_COMMIT: b3e21c2a2383dc782f047bb6237245d32ca33d89
+
+jobs:
+  tests:
+    name: Tests (HashLink on llvmpipe, and JavaScript)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Haxe
+      uses: krdlab/setup-haxe@v1
+      with:
+        haxe-version: '4.3.7'
+
+    - name: Setup Lix
+      uses: lix-pm/setup-lix@5d98ddc5d00ee5ebf9bd3095dc36b1c9fb50a98f
+
+    - name: Cache Lix dependencies
+      uses: actions/cache@v4
+      with:
+        path: ~/haxe
+        key: ${{ runner.os }}-lix-${{ hashFiles('.haxerc', 'haxe_libraries/*.hxml') }}
+        restore-keys: |
+          ${{ runner.os }}-lix-
+
+    - name: Install dependencies
+      run: lix download
+
+    - name: Install system packages
+      run: |
+        sudo apt-get update -y
+        sudo apt-get install --no-install-recommends -y \
+          libmbedtls-dev libopenal-dev libpng-dev libsdl2-dev libturbojpeg-dev \
+          libuv1-dev libvorbis-dev libsqlite3-dev \
+          xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-utils
+
+    - name: Cache HashLink
+      id: hashlink-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/hashlink
+        key: ${{ runner.os }}-hashlink-${{ env.HASHLINK_COMMIT }}
+
+    - name: Build HashLink
+      if: steps.hashlink-cache.outputs.cache-hit != 'true'
+      run: |
+        git clone --quiet https://github.com/HaxeFoundation/hashlink.git /tmp/hashlink-src
+        cd /tmp/hashlink-src
+        git checkout --quiet "$HASHLINK_COMMIT"
+        make -j"$(nproc)" PREFIX="$HOME/hashlink"
+        make install PREFIX="$HOME/hashlink"
+
+    - name: Put HashLink on the path
+      run: |
+        echo "$HOME/hashlink/bin" >> "$GITHUB_PATH"
+        echo "LD_LIBRARY_PATH=$HOME/hashlink/lib" >> "$GITHUB_ENV"
+
+    - name: Check HashLink and the software renderer
+      run: |
+        hl --version
+        xvfb-run -a -s "-screen 0 1280x1024x24" glxinfo -B | grep -E "OpenGL (renderer|core profile version)"
+      env:
+        LIBGL_ALWAYS_SOFTWARE: '1'
+
+    - name: Cache the Khronos test files
+      uses: actions/cache@v4
+      with:
+        path: test/samples
+        key: khronos-${{ hashFiles('tools/fetch.mjs') }}
+
+    - name: Fetch the Khronos test files
+      run: node tools/run.mjs fetch
+
+    - name: Build the command-line converter
+      run: node tools/run.mjs cli
+
+    - name: Tests
+      run: xvfb-run -a -s "-screen 0 1280x1024x24" node tools/run.mjs test
+      env:
+        LIBGL_ALWAYS_SOFTWARE: '1'
+        HEAPS_GLTF_GOLDENS: test/golden-llvmpipe
+        HEAPS_GLTF_UPDATE_GOLDENS: ${{ inputs.goldens && '1' || '' }}
+
+    - name: Keep the drawings and the report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: render
+        path: |
+          test/out/
+          test/golden-llvmpipe/
+        if-no-files-found: ignore
+
+    - name: The same bytes on HashLink and JavaScript
+      run: node tools/run.mjs js

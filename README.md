@@ -183,13 +183,23 @@ node tools/run.mjs all       # fetch if needed, build the command-line tool, run
 - **RenderTest**: 28 sample models (one also from below) and a Kenney character drawn by Heaps off screen, into
   `test/out/render/`, with `index.html` showing each beside the Khronos screenshot. That is where
   textures the wrong way round, missing vertex colours or wrong alpha show. A drawing is compared
-  with `test/golden/` when there is one. Goldens hold for one GPU and driver, so they aren't in the
+  with `test/golden/` when there is one. Goldens hold for one GPU and driver, so yours aren't in the
   repository: look at the page, then keep the drawings with `HEAPS_GLTF_UPDATE_GOLDENS=1`. A skin
   drawn in parts must look as it does drawn whole.
 
-Three settings for a run: `HEAPS_GLTF_ONLY=RenderTest,UnitTest` runs only those classes,
-`HEAPS_GLTF_MODELS=Duck,Fox` draws only those models in RenderTest, and `HEAPS_GLTF_VERBOSE=1`
-prints a line per file with its time. The whole run takes about 30 seconds.
+Four settings for a run: `HEAPS_GLTF_ONLY=RenderTest,UnitTest` runs only those classes,
+`HEAPS_GLTF_MODELS=Duck,Fox` draws only those models in RenderTest, `HEAPS_GLTF_GOLDENS=<folder>`
+compares with goldens in another folder, and `HEAPS_GLTF_VERBOSE=1` prints a line per file with its
+time. The whole run takes about 30 seconds.
+
+### On GitHub
+
+`.github/workflows/tests.yml` runs everything on each push and pull request: Ubuntu, HashLink built
+from the same commit as `hlsdl`, the samples fetched, the tests drawn by Mesa's software renderer
+(llvmpipe) in a virtual X display, then the HashLink and JavaScript comparison. llvmpipe draws the
+same on every machine, so its goldens are in the repository, in `test/golden-llvmpipe/`. To renew
+them after a change that is meant to change the drawings, run the workflow by hand with "Write the
+goldens", look at the `render` artifact, and commit its `golden-llvmpipe` folder.
 
 `tools/fetch.mjs` pins both repositories to a commit and leaves out any model whose licence forbids
 changes or commercial use. Neither is in this repository.

@@ -16,7 +16,11 @@ import utest.Assert;
 class RenderTest extends utest.Test {
 	static final SIZE = 256;
 	static final OUT = "test/out/render";
-	static final GOLDEN = "test/golden";
+	// HEAPS_GLTF_GOLDENS=test/golden-llvmpipe: another folder (CI keeps Mesa's software drawings there).
+	static final GOLDEN = {
+		final dir = Sys.getEnv("HEAPS_GLTF_GOLDENS");
+		dir == null || dir == "" ? "test/golden" : dir;
+	};
 
 	/** Sample models, each chosen for what it shows. **/
 	static final MODELS = [
