@@ -1,0 +1,5 @@
+-cp src
+-cp tools
+-lib heaps
+-main Gltf2Hmd
+-hl build/gltf2hmd.hl

@@ -1,0 +1,4 @@
+# @install: lix --silent download "gh://github.com/heapsIO/heaps#ae61e2cf360d4d888c71c793c5f5c83074cb3dc8" into heaps/2.1.0/github/ae61e2cf360d4d888c71c793c5f5c83074cb3dc8
+-lib format
+-cp ${HAXE_LIBCACHE}/heaps/2.1.0/github/ae61e2cf360d4d888c71c793c5f5c83074cb3dc8/
+-D heaps=2.1.0

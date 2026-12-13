@@ -1,0 +1,7 @@
+build/
+node_modules/
+test/samples/
+test/out/
+res/.tmp/
+.tmp/
+test/golden/

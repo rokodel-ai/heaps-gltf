@@ -1,0 +1,14 @@
+{
+	"name": "heaps-gltf",
+	"url": "https://github.com/bh213/heaps-gltf",
+	"license": "MIT",
+	"tags": ["heaps", "gltf", "glb", "3d", "model", "hmd"],
+	"description": "glTF 2.0 and GLB models for Heaps: converted to HMD, by Heaps' resource pipeline or at run time.",
+	"version": "0.1.0",
+	"classPath": "src/",
+	"releasenote": "First version.",
+	"contributors": ["bh213"],
+	"dependencies": {
+		"heaps": ""
+	}
+}

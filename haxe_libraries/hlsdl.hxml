@@ -1,0 +1,4 @@
+# @install: lix --silent download "git:https://github.com/HaxeFoundation/hashlink#b3e21c2a2383dc782f047bb6237245d32ca33d89" into hlsdl/1.10.0/git/b3e21c2a2383dc782f047bb6237245d32ca33d89
+-lib hlopenal
+-cp ${HAXE_LIBCACHE}/hlsdl/1.10.0/git/b3e21c2a2383dc782f047bb6237245d32ca33d89/libs/sdl
+-D hlsdl=1.10.0
