@@ -5,8 +5,8 @@ import haxe.io.Bytes;
 /**
 	What an HMD file cannot say about a glTF model, kept after the HMD's own bytes so the model stays
 	one file: the glTF materials (colours, factors, alpha mode, two-sidedness, samplers, which image
-	each texture is), the images packed inside the glTF file, the names changed to fit HMD, and the
-	converter's warnings.
+	each texture is), the images packed inside the glTF file, the names changed to fit HMD, morph
+	targets, points and lines, lights, and the converter's warnings.
 
 	Heaps reads an HMD by the positions in its header, so bytes after its data are never read by
 	it: a model with this tail still loads with `hxd.Res.x.toModel().toHmd()`, as geometry,
@@ -131,6 +131,27 @@ typedef ExtraData = {
 	@:optional var flatNormals:Array<Int>;
 	/** Points and lines, which HMD cannot hold, each by the model it is drawn with. **/
 	@:optional var lines:Array<ExtraLines>;
+	/** KHR_lights_punctual lights, each by the model it hangs on. **/
+	@:optional var lights:Array<ExtraLight>;
+}
+
+/**
+	A light as glTF gives it: it shines down the model's −X (glTF's −Z, in Heaps' axes). Intensity
+	in candela for a point or spot light, lux for a directional one.
+**/
+typedef ExtraLight = {
+	var model:String;
+	@:optional var name:String;
+	/** directional, point or spot. **/
+	var type:String;
+	/** Linear r, g, b. **/
+	var color:Array<Float>;
+	var intensity:Float;
+	/** Where a point or spot light stops; none: it fades with distance alone. **/
+	@:optional var range:Float;
+	/** A spot light's cone, from its axis to its edge, in radians: full inside, none outside. **/
+	@:optional var innerCone:Float;
+	@:optional var outerCone:Float;
 }
 
 /** One primitive of points or lines, a model's (not skinned: those are left out). **/

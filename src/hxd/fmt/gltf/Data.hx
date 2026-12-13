@@ -29,6 +29,7 @@ typedef Root = {
 	@:optional var cameras:Array<Camera>;
 	@:optional var extensionsUsed:Array<String>;
 	@:optional var extensionsRequired:Array<String>;
+	@:optional var extensions:Dynamic;
 }
 
 typedef Asset = {

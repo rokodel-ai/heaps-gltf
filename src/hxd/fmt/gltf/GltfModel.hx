@@ -84,9 +84,17 @@ class GltfModel {
 		return b.length > 4 && b.getString(0, 3) == "HMD";
 	}
 
-	/** The model as objects; a material's glTF settings applied, a mesh on a bone following it. **/
-	public function makeObject():h3d.scene.Object {
-		return library.makeGltfObject();
+	/**
+		The model as objects; a material's glTF settings applied, a mesh on a bone following it.
+		The file's lights (KHR_lights_punctual) are made too unless `lights` is false.
+	**/
+	public function makeObject(lights = true):h3d.scene.Object {
+		return library.makeGltfObject(lights);
+	}
+
+	/** The file's lights (KHR_lights_punctual), as glTF gives them; none for a file with no lights. **/
+	public function lights():Array<ExtraLight> {
+		return extra == null || extra.data.lights == null ? [] : extra.data.lights;
 	}
 
 	/** An animation by name; the first when `name` is null. **/
@@ -134,7 +142,7 @@ class GltfLibrary extends hxd.fmt.hmd.Library {
 		return [for (t in textures) t];
 	}
 
-	public function makeGltfObject():h3d.scene.Object {
+	public function makeGltfObject(lights = true):h3d.scene.Object {
 		// Heaps' makeObject reads a folder's props.json through the current resource loader, and
 		// fails with none: a model loaded from bytes in an app without resources gets an empty one.
 		if (hxd.res.Loader.currentInstance == null)
@@ -162,7 +170,74 @@ class GltfLibrary extends hxd.fmt.hmd.Library {
 				if (obj != null)
 					drawLines(obj, l);
 			}
+		if (lights && extra != null && extra.data.lights != null)
+			for (l in extra.data.lights) {
+				final obj = root.name == l.model ? root : root.getObjectByName(l.model);
+				if (obj != null)
+					makeLight(obj, l);
+			}
 		return root;
+	}
+
+	/**
+		A glTF light as a Heaps light, a child of its node's object, for the renderer in use: PBR's
+		directional light, or a point or spot light that fades as glTF's do (`Lights`); or the default
+		renderer's directional or point light (it has no spot light: a spot is a point light there, with
+		a warning).
+
+		glTF's units are physical (lux, candela at a metre); they are taken as Heaps' light colour,
+		as three.js does: a directional light of intensity 1 is a white sun of power 1, a point light
+		of 1 candela lights a surface a metre away as much. A light with no range gets the distance
+		at which it has faded to a hundredth (10 √intensity, at least a metre).
+	**/
+	function makeLight(obj:h3d.scene.Object, l:ExtraLight):h3d.scene.Object {
+		final pbr = Std.isOfType(h3d.mat.MaterialSetup.current, h3d.mat.PbrMaterialSetup);
+		final i = Math.max(l.intensity, 0);
+		final range = l.range != null && l.range > 0 ? l.range : Math.max(1, 10 * Math.sqrt(i));
+		final c = l.color;
+		var light:h3d.scene.Object;
+		if (pbr) {
+			final base:h3d.scene.pbr.Light = switch (l.type) {
+				case "directional":
+					final d = new h3d.scene.pbr.DirLight(null, obj);
+					d.power = Math.sqrt(i);
+					d;
+				case "spot":
+					final s = new Lights.GltfSpotLight(obj);
+					s.range = range;
+					s.angle = l.outerCone * 2 * 180 / Math.PI;
+					s.fallOff = l.innerCone * 180 / Math.PI;
+					s.power = Math.sqrt(i);
+					s;
+				default:
+					final p = new Lights.GltfPointLight(obj);
+					p.range = range;
+					// Heaps squares ten times the power.
+					p.power = Math.sqrt(i) / 10;
+					p;
+			}
+			base.color.set(c[0], c[1], c[2]);
+			light = base;
+		} else {
+			// The default renderer's colours are sRGB.
+			inline function s(v:Float):Float
+				return Math.pow(Math.max(v, 0), 1 / 2.2) * i;
+			if (l.type == "directional") {
+				final d = new h3d.scene.fwd.DirLight(null, obj);
+				d.color.set(s(c[0]), s(c[1]), s(c[2]));
+				light = d;
+			} else {
+				if (l.type == "spot")
+					GltfLibrary.warnings.push('light ${l.name ?? l.model}: a spot light, drawn as a point light by Heaps\' default renderer');
+				final p = new h3d.scene.fwd.PointLight(obj);
+				p.color.set(s(c[0]), s(c[1]), s(c[2]));
+				light = p;
+			}
+		}
+		light.name = obj.name + "_light";
+		// A Heaps light shines down its +X, a glTF one down its node's −Z, which is −X in Heaps' axes.
+		light.setRotation(0, 0, Math.PI);
+		return light;
 	}
 
 	/**

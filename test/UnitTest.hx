@@ -216,6 +216,80 @@ class UnitTest extends utest.Test {
 	}
 
 	/** Morph targets: named, starting at the mesh's weights, each object with weights of its own. **/
+	/** KHR_lights_punctual: each light on its node, shining down glTF's −Z, at the renderer's kind. **/
+	function testLights() {
+		final s = Math.sqrt(0.5);
+		final json = {
+			asset: {version: "2.0"},
+			extensionsUsed: ["KHR_lights_punctual"],
+			extensions: {
+				KHR_lights_punctual: {
+					lights: ([
+						{type: "directional", name: "sun", color: [1, 0.5, 0.25], intensity: 4},
+						{type: "spot", intensity: 9, range: 5, spot: {innerConeAngle: 0.2, outerConeAngle: 0.5}},
+						{type: "point", intensity: 25}
+					] : Array<Dynamic>)
+				}
+			},
+			// The sun turned to shine down glTF's −Y; the spot and the point where they are put.
+			nodes: ([
+				{name: "top", children: [1, 2, 3]},
+				{name: "sun", rotation: [-s, 0, 0, s], extensions: {KHR_lights_punctual: {light: 0}}},
+				{name: "lamp", translation: [1, 2, 3], extensions: {KHR_lights_punctual: {light: 1}}},
+				{name: "bulb", extensions: {KHR_lights_punctual: {light: 2}}}
+			] : Array<Dynamic>),
+			scenes: [{nodes: [0]}]
+		};
+		final model = hxd.fmt.gltf.GltfModel.fromBytes("lights.gltf", Bytes.ofString(haxe.Json.stringify(json)));
+		Assert.equals(3, model.lights().length);
+		Assert.equals(0, model.warnings.length, model.warnings.join("; "));
+		inline function close(want:Array<Float>, v:h3d.Vector, what:String) {
+			for (k in 0...3)
+				Assert.floatEquals(want[k], [v.x, v.y, v.z][k], 1e-5, '$what: $v');
+		}
+		final before = h3d.mat.MaterialSetup.current;
+		h3d.mat.MaterialSetup.current = new h3d.mat.PbrMaterialSetup();
+		try {
+			final root = model.makeObject();
+			final sun = Std.downcast(root.getObjectByName("sun_light"), h3d.scene.pbr.DirLight);
+			final lamp = Std.downcast(root.getObjectByName("lamp_light"), h3d.scene.pbr.SpotLight);
+			final bulb = Std.downcast(root.getObjectByName("bulb_light"), h3d.scene.pbr.PointLight);
+			Assert.notNull(sun);
+			Assert.notNull(lamp);
+			Assert.notNull(bulb);
+			// glTF's −Y is Heaps' −Z: down.
+			final down = sun.getAbsPos().front();
+			down.normalize();
+			close([0, 0, -1], down, "the sun's direction");
+			Assert.floatEquals(2, sun.power);
+			close([1, 0.5, 0.25], sun.color, "the sun's colour");
+			// glTF (1, 2, 3) is Heaps (3, −1, 2); glTF's −Z is Heaps' −X.
+			final at = lamp.getAbsPos();
+			close([3, -1, 2], new h3d.Vector(at.tx, at.ty, at.tz), "the spot's place");
+			final dir = at.front();
+			dir.normalize();
+			close([-1, 0, 0], dir, "the spot's direction");
+			Assert.floatEquals(5, lamp.range);
+			Assert.floatEquals(1, lamp.angle * Math.PI / 180, 1e-6);
+			Assert.floatEquals(0.2, lamp.fallOff * Math.PI / 180, 1e-6);
+			Assert.floatEquals(3, lamp.power);
+			// No range: where 25 candela fade to a hundredth, 50; Heaps squares ten times the power.
+			Assert.floatEquals(50, bulb.range);
+			Assert.floatEquals(25, Math.pow(bulb.power * 10, 2), 1e-6);
+			Assert.isNull(model.makeObject(false).getObjectByName("sun_light"));
+		} catch (e:haxe.Exception) {
+			h3d.mat.MaterialSetup.current = before;
+			throw e;
+		}
+		h3d.mat.MaterialSetup.current = before;
+		// The default renderer has no spot light: a point light, with a warning.
+		hxd.fmt.gltf.GltfModel.GltfLibrary.warnings.splice(0, hxd.fmt.gltf.GltfModel.GltfLibrary.warnings.length);
+		final plain = model.makeObject();
+		Assert.isTrue(Std.isOfType(plain.getObjectByName("sun_light"), h3d.scene.fwd.DirLight));
+		Assert.isTrue(Std.isOfType(plain.getObjectByName("lamp_light"), h3d.scene.fwd.PointLight));
+		Assert.equals(1, hxd.fmt.gltf.GltfModel.GltfLibrary.warnings.length);
+	}
+
 	function testMorphWeights() {
 		final b = Bytes.alloc(72);
 		final tri = [0., 0, 0, 1, 0, 0, 0, 0, 1];

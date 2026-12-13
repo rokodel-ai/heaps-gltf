@@ -114,6 +114,7 @@ A folder's `props.json` can set two things for the models in it:
 | `KHR_materials_unlit` | No lighting |
 | Embedded and external images, PNG and JPEG | Textures; embedded ones kept in the file |
 | Cameras | A node with its field of view (`CameraFOVY`) |
+| Lights (`KHR_lights_punctual`): directional, point, spot | Heaps lights on their nodes, made by `makeObject()` (`makeObject(false)` leaves them out; `model.lights()` lists them). With the PBR renderer a point or spot light fades as glTF's do, 1 / d² to its range; intensity is taken as Heaps' light power, as three.js does. A light on a joint follows it |
 
 Heaps space is Z up and left-handed. glTF's Y-up axes become Heaps' the way Heaps' own FBX import
 does it: a GLB and an FBX of the same model sit in the same place (`PipelineTest` checks this). The
@@ -130,6 +131,10 @@ renderer they are left linear.
 - **Wrap across and down different** works on the base colour texture only; another texture uses
   the one that isn't repeat, with a warning.
 - **Points and lines in a skinned mesh** are left out, with a warning.
+- **Lights**: with the PBR renderer, transparent surfaces (drawn in its forward pass) get Heaps'
+  own falloff, 1 / (d² + 1), dimmer than glTF's under a metre. Heaps' default renderer has no spot
+  light: a spot is a point light there, with a warning. A light's range ignores its node's scale, and
+  a light on a skinned node is left out, with a warning.
 - **One filter**: Heaps filters an image the same way magnified and shrunk; the magnification
   filter is taken, so a sampler with `magFilter` nearest and no mipmaps shrinks sharp.
 - **Draco** (`KHR_draco_mesh_compression`), **KTX2** and **WebP** images are refused (an image only
@@ -181,15 +186,15 @@ node tools/run.mjs all       # fetch if needed, build the command-line tool, run
   texture found. Heaps' FBX import and this library's GLB import of the same Kenney model, triangle
   by triangle.
 - **ConformanceTest**: the [glTF Asset Generator](https://github.com/KhronosGroup/glTF-Asset-Generator)
-  files (236 that must load, 16 that must be refused) and 61
+  files (236 that must load, 16 that must be refused) and 64
   [glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) models in every variant
   they come in (`.gltf`, `.glb`, embedded, quantized, Draco, meshopt). Each is converted, loaded by
   Heaps, and its drawn triangles compared with an independent evaluator's (`test/Oracle.hx`): at
   rest, and at the first, middle and last frame of every animation, skins and morph targets
   included. The skinned models again with skins drawn in parts of 12 joints. A file that needs an
   extension this library doesn't read must be refused. `test/out/conformance.md` gets a row per
-  file. Today: 336 match, 42 are refused as they should be, none differ.
-- **RenderTest**: 28 sample models (one also from below) and a Kenney character drawn by Heaps off screen, into
+  file. Today: 342 match, 42 are refused as they should be, none differ.
+- **RenderTest**: 30 sample models (one also from below; two lit by their own lights) and a Kenney character drawn by Heaps off screen, into
   `test/out/render/`, with `index.html` showing each beside the Khronos screenshot. That is where
   textures the wrong way round, missing vertex colours or wrong alpha show. A drawing is compared
   with `test/golden/` when there is one. Goldens hold for one GPU and driver, so yours aren't in the
@@ -222,4 +227,11 @@ Test model in `test/assets/`: [Kenney Mini Characters](https://kenney.nl/assets/
 
 ## Licence
 
-MIT.
+MIT: [LICENSE](LICENSE).
+
+## Releases
+
+A new `version` in `haxelib.json` is released once the tests pass on `main`
+(`.github/workflows/release.yml`): the tag `v<version>`, a GitHub release with the library's zip,
+and the same zip on haxelib. It needs the repository secret `HAXELIB_PASSWORD`; without it nothing
+is released, and the workflow can be run by hand once the secret is there.

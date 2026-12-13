@@ -16,6 +16,7 @@ file is for an agent changing it.
 | `src/hxd/fmt/gltf/GltfModel.hx` | Run time: a model from a resource or from bytes; `GltfLibrary` applies the tail's materials, makes morphing primitives and animations |
 | `src/hxd/fmt/gltf/Morph.hx` | `MorphModel` (an HMD primitive moved by target weights on the CPU) and `MorphAnimation` (a `BufferAnimation` that also sets weights) |
 | `src/hxd/fmt/gltf/Shaders.hx` | The material shaders: per-axis wrap, sRGB vertex colour (with alpha), flat normals, scaled normal map, alpha cut-off, emission, PBR props |
+| `src/hxd/fmt/gltf/Lights.hx` | glTF's point and spot lights on PBR: Heaps' lights with a shader that fades as 1 / d² (Heaps' own: 1 / (d² + 1)); `GltfLibrary.makeLight` makes every light |
 | `src/hxd/fmt/gltf/Convert.hx`, `Init.hx` | Heaps' resource converter, and the macro that turns it on |
 | `tools/Gltf2Hmd.hx` | The command-line converter; `--dump` and `.hmd` input print what an HMD holds |
 | `tools/fetch.mjs`, `tools/run.mjs` | Fetch the Khronos files; build and run the tests |
@@ -61,6 +62,12 @@ xvfb, against the goldens in `test/golden-llvmpipe/` (`HEAPS_GLTF_GOLDENS`).
 - **Heaps' PNG reader** refuses palette images under 8 bits (in a browser without an error):
   `GltfLibrary.decodeImage` reads those with format's PNG reader, converted to the native format
   (WebGL has no BGRA texture).
+- **HXSL cannot override a parent shader's `fragment`** ("Duplicate function name"): to change a
+  Heaps light's maths, give the light a shader of its own (`shader = ...`) and copy the params in
+  `sync` (`Lights.hx`). The forward pass (`DefaultForward`, transparent surfaces) keeps Heaps' own.
+- **Heaps' default renderer shadows everything from straight above** when no light sets its shadow
+  map: a recessed surface (PointLightIntensityTest's panels) is black under any light. RenderTest
+  turns shadows off for a model with its own lights.
 - **Heaps' image loader ignores `MipMapped`**: it sets `customMipLevels` to the file's own level
   count (one for PNG and JPEG), so a texture is made from the pixels for mipmaps. Except a JPEG in
   a browser: Heaps' pixels for it come from NanoJpeg, which cannot read a progressive JPEG

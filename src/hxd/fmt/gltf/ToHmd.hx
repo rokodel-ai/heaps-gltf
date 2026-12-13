@@ -183,7 +183,7 @@ private class Part {
 class ToHmd {
 	/** Extensions a file may require: what they change is read, or needs nothing done. **/
 	public static final SUPPORTED_REQUIRED = ["KHR_mesh_quantization", "KHR_materials_unlit", "EXT_mesh_gpu_instancing", "KHR_texture_transform",
-		"EXT_meshopt_compression", "KHR_meshopt_compression"];
+		"EXT_meshopt_compression", "KHR_meshopt_compression", "KHR_lights_punctual"];
 
 	/** Extensions read when a file uses them. **/
 	public static final SUPPORTED_USED = [
@@ -191,6 +191,7 @@ class ToHmd {
 		"KHR_materials_unlit",
 		"KHR_texture_transform",
 		"KHR_materials_emissive_strength",
+		"KHR_lights_punctual",
 		"EXT_mesh_gpu_instancing",
 		"EXT_meshopt_compression",
 		"KHR_meshopt_compression"
@@ -230,6 +231,7 @@ class ToHmd {
 	/** Geometries every primitive of which came without normals. **/
 	final flatGeometries:Array<Int> = [];
 	final lines:Array<ExtraLines> = [];
+	final lights:Array<ExtraLight> = [];
 	final morphUsers:Array<ExtraMorphUser> = [];
 	final morphAnimations:Array<ExtraMorphAnimation> = [];
 	/** A node's morphed models (an instanced node has several): model, first target, count. **/
@@ -301,6 +303,8 @@ class ToHmd {
 			extra.flatNormals = flatGeometries;
 		if (lines.length > 0)
 			extra.lines = lines;
+		if (lights.length > 0)
+			extra.lights = lights;
 		if (morphs.length > 0) {
 			extra.morphs = morphs;
 			extra.morphUsers = morphUsers;
@@ -658,6 +662,13 @@ class ToHmd {
 				m.follow = nodeName[i];
 				setMesh(m, node.mesh, false, i);
 			}
+			// A light on a joint: a model of its own that follows it, as a mesh does.
+			final light = lightOf(i);
+			if (light != null) {
+				final m = addModel(makeName(nodeName[i] + "_light", "light"), sk.model, identityPosition());
+				m.follow = nodeName[i];
+				addLight(m.name, light);
+			}
 			if (node.children != null)
 				for (c in node.children)
 					if (skeletonOf[c] >= 0)
@@ -670,6 +681,8 @@ class ToHmd {
 					}
 			return;
 		}
+		if (skinnedNode[i] && lightOf(i) != null)
+			warn('Node $i is skinned and has a light; the light is left out.');
 		if (skinnedNode[i] && (node.children == null || node.children.length == 0) && placedHere(i).length == 0)
 			return; // its mesh is in its skeleton's model; its own transform does not count
 		if (skinnedNode[i]) {
@@ -693,6 +706,9 @@ class ToHmd {
 		nodeModel[i] = mi;
 		if (node.camera != null)
 			setCamera(m, node.camera);
+		final light = lightOf(i);
+		if (light != null)
+			addLight(m.name, light);
 		final inst = node.mesh == null ? null : instances(i);
 		if (inst != null) {
 			// EXT_mesh_gpu_instancing: a child model a copy, each with the mesh.
@@ -750,6 +766,46 @@ class ToHmd {
 			m.props = [CameraFOVY(c.perspective.yfov * 180 / Math.PI)];
 		else
 			warn('An orthographic camera is kept as a node only.');
+	}
+
+	/** The KHR_lights_punctual light a node holds, or null. **/
+	function lightOf(i:Int):Null<Dynamic> {
+		final n = nodes[i];
+		final ext:Dynamic = n.extensions == null ? null : Reflect.field(n.extensions, "KHR_lights_punctual");
+		if (ext == null || ext.light == null)
+			return null;
+		final index:Int = ext.light;
+		final defs:Dynamic = g.root.extensions == null ? null : Reflect.field(g.root.extensions, "KHR_lights_punctual");
+		final all:Null<Array<Dynamic>> = defs == null ? null : defs.lights;
+		if (all == null || index < 0 || index >= all.length)
+			fail('node $i uses light $index, which does not exist.');
+		return all[index];
+	}
+
+	/** A KHR_lights_punctual light, kept for the model it hangs on (`GltfModel` makes it). **/
+	function addLight(model:String, l:Dynamic) {
+		final type:String = l.type;
+		if (type != "directional" && type != "point" && type != "spot")
+			fail('a light has the type "$type", which is not directional, point or spot.');
+		final color:Array<Float> = l.color == null ? [1., 1, 1] : [for (v in (l.color : Array<Float>)) v];
+		if (color.length != 3)
+			fail('a light\'s colour has ${color.length} numbers, not 3.');
+		final out:ExtraLight = {
+			model: model,
+			type: type,
+			color: color,
+			intensity: l.intensity == null ? 1. : (l.intensity : Float)
+		};
+		if (l.name != null)
+			out.name = l.name;
+		if (l.range != null && type != "directional")
+			out.range = (l.range : Float);
+		if (type == "spot") {
+			final spot:Dynamic = l.spot;
+			out.innerCone = spot == null || spot.innerConeAngle == null ? 0. : (spot.innerConeAngle : Float);
+			out.outerCone = spot == null || spot.outerConeAngle == null ? Math.PI / 4 : (spot.outerConeAngle : Float);
+		}
+		lights.push(out);
 	}
 
 	function emitSkeleton(sk:Skeleton, parentModel:Int) {

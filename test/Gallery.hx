@@ -76,7 +76,7 @@ class Gallery extends hxd.App {
 			l.sun = sunPower;
 			if (liveLook == null)
 				return;
-			applyLook(s3d, liveLook);
+			applyLook(s3d, liveLook, live != null && live.model.lights().length > 0);
 			engine.backgroundColor = sky(liveBackground, liveLook);
 		};
 		js.Lib.global.heapsGltf = api;
@@ -164,17 +164,24 @@ class Gallery extends hxd.App {
 
 	var liveBackground = 0xff000000;
 
-	function applyLook(scene:h3d.scene.Scene, look:Look) {
+	/** The environment under a model's own lights: what glTF's viewers show is mostly those lights. **/
+	static final OWN_LIGHTS_ENV = 0.25;
+
+	/**
+		`ownLights`: the model brings its lights (KHR_lights_punctual): the gallery's sun is off and its
+		environment dimmed.
+	**/
+	function applyLook(scene:h3d.scene.Scene, look:Look, ownLights = false) {
 		final r = Std.downcast(scene.renderer, h3d.scene.pbr.Renderer);
 		if (r != null) {
 			r.exposure = look.exposure;
 			r.toneMode = look.filmic == true ? Filmic : Linear;
 			if (r.env != null)
-				r.env.power = look.env;
+				r.env.power = ownLights ? look.env * OWN_LIGHTS_ENV : look.env;
 		}
 		for (c in scene)
 			if (Std.isOfType(c, h3d.scene.pbr.DirLight))
-				(cast c : h3d.scene.pbr.DirLight).power = look.sun;
+				(cast c : h3d.scene.pbr.DirLight).power = ownLights ? 0 : look.sun;
 	}
 
 	function convert(url:String, f:Files):GltfModel {
@@ -192,14 +199,15 @@ class Gallery extends hxd.App {
 		}
 		liveBackground = background;
 		liveLook = look;
-		applyLook(s3d, look);
 		engine.backgroundColor = sky(background, look);
 		var model:GltfModel;
 		try {
 			model = convert(url, f);
 		} catch (e:haxe.Exception) {
+			applyLook(s3d, look);
 			return {error: e.message};
 		}
+		applyLook(s3d, look, model.lights().length > 0);
 		final obj = model.makeObject();
 		s3d.addChild(obj);
 		live = {url: url, obj: obj, model: model};
@@ -332,7 +340,7 @@ class Gallery extends hxd.App {
 		final target = new h3d.mat.Texture(size, size, [Target]);
 		target.depthBuffer = new h3d.mat.Texture(size, size, null, Depth24Stencil8);
 		final old = engine.backgroundColor;
-		applyLook(offscreen, job.look);
+		applyLook(offscreen, job.look, model.lights().length > 0);
 		engine.backgroundColor = sky(job.background, job.look);
 		final pngs = [];
 		// A skinned model draws nothing the first time it is drawn (Heaps): draw it once unseen.

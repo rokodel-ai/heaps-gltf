@@ -53,6 +53,8 @@ class RenderTest extends utest.Test {
 		"MorphStressTest",
 		"MeshoptCubeTest", // meshopt; a material shared by meshes with and without vertex colours
 		"TwoSidedPlane:under", // the back face, lit as the side it shows
+		"PointLightIntensityTest", // KHR_lights_punctual: coloured point lights, on the default renderer
+		"DirectionalLight", // KHR_lights_punctual: a directional light
 	];
 
 	final rows:Array<{name:String, ours:String, theirs:Null<String>, note:String}> = [];
@@ -144,10 +146,17 @@ class RenderTest extends utest.Test {
 		cam.zNear = dist * 0.01;
 		cam.zFar = dist * 10;
 
+		// A model with lights of its own is lit by them, and a little ambient light; with no shadows,
+		// which this renderer casts from straight above whatever the lights are.
+		final own = model.lights().length > 0;
+		if (own)
+			for (m in obj.getMaterials())
+				m.receiveShadows = false;
 		final ls = Std.downcast(scene.lightSystem, h3d.scene.fwd.LightSystem);
 		if (ls != null)
-			ls.ambientLight.set(0.4, 0.4, 0.4);
-		new h3d.scene.fwd.DirLight(new h3d.Vector(-1, 0.3, -0.6), scene);
+			ls.ambientLight.set(own ? 0.1 : 0.4, own ? 0.1 : 0.4, own ? 0.1 : 0.4);
+		if (!own)
+			new h3d.scene.fwd.DirLight(new h3d.Vector(-1, 0.3, -0.6), scene);
 
 		final engine = h3d.Engine.getCurrent();
 		final target = new h3d.mat.Texture(SIZE, SIZE, [Target]);
