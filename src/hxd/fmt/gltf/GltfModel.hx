@@ -539,12 +539,20 @@ class GltfLibrary extends hxd.fmt.hmd.Library {
 		// A PNG under 8 bits a channel (a palette of 16 colours, say): Heaps cannot read it, and in a
 		// browser does not say so; format's reader can.
 		final lowDepth = bytes.length > 25 && bytes.get(0) == 0x89 && bytes.get(1) == 0x50 && bytes.get(24) < 8;
+		final jpeg = bytes.length > 3 && bytes.get(0) == 0xFF && bytes.get(1) == 0xD8;
 		try {
 			if (lowDepth)
 				throw "under 8 bits";
 			final img = hxd.res.Any.fromBytes(name, bytes).toImage();
 			if (!mipmaps)
 				return img.toTexture();
+			#if js
+			// A browser decodes a JPEG itself, as Heaps' toTexture has it do (Heaps' own decoder,
+			// NanoJpeg, cannot read a progressive one); a bitmap uploaded to a MipMapped texture
+			// gets its levels made by the driver.
+			if (jpeg)
+				return browserJpeg(name, img);
+			#end
 			// Heaps gives an image's texture as many levels as its file has (a PNG or JPEG: one),
 			// whatever its flags say: this one is made from the pixels, and the driver makes the rest.
 			final pixels = img.getPixels(h3d.mat.Texture.nativeFormat);
@@ -554,6 +562,11 @@ class GltfLibrary extends hxd.fmt.hmd.Library {
 			pixels.dispose();
 			return tex;
 		} catch (e:Dynamic) {
+			// Only a PNG has a second reader to try: anything else is reported with Heaps' reason.
+			if (!(bytes.length > 3 && bytes.get(0) == 0x89 && bytes.get(1) == 0x50)) {
+				warnings.push('image $name: cannot be read ($e)');
+				return null;
+			}
 			try {
 				final png = new format.png.Reader(new haxe.io.BytesInput(bytes)).read();
 				final h = format.png.Tools.getHeader(png);
@@ -571,6 +584,29 @@ class GltfLibrary extends hxd.fmt.hmd.Library {
 			}
 		}
 	}
+
+	#if js
+	/** A JPEG decoded by the browser into a MipMapped texture: `Loading` until it is there, as Heaps' own. **/
+	static function browserJpeg(name:String, img:hxd.res.Image):h3d.mat.Texture {
+		final size = img.getSize();
+		final tex = new h3d.mat.Texture(size.width, size.height, [MipMapped], h3d.mat.Texture.nativeFormat);
+		tex.setName(name);
+		tex.flags.set(Loading);
+		img.entry.loadBitmap(loaded -> {
+			final bmp = loaded.toBitmap();
+			tex.uploadBitmap(bmp);
+			bmp.dispose();
+			tex.flags.unset(Loading);
+			@:privateAccess if (tex.waitLoads != null) {
+				final waiting = tex.waitLoads;
+				tex.waitLoads = null;
+				for (f in waiting)
+					f();
+			}
+		});
+		return tex;
+	}
+	#end
 
 	/** What went wrong while making objects: images that could not be read. **/
 	public static var warnings:Array<String> = [];

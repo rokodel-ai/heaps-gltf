@@ -62,7 +62,9 @@ xvfb, against the goldens in `test/golden-llvmpipe/` (`HEAPS_GLTF_GOLDENS`).
   `GltfLibrary.decodeImage` reads those with format's PNG reader, converted to the native format
   (WebGL has no BGRA texture).
 - **Heaps' image loader ignores `MipMapped`**: it sets `customMipLevels` to the file's own level
-  count (one for PNG and JPEG), so a texture is made from the pixels for mipmaps.
+  count (one for PNG and JPEG), so a texture is made from the pixels for mipmaps. Except a JPEG in
+  a browser: Heaps' pixels for it come from NanoJpeg, which cannot read a progressive JPEG
+  (CesiumMan's), so the browser decodes it (`browserJpeg`) into a MipMapped texture, `Loading` until done.
 - **A `discard` that reads `pixelColor` breaks the shadow pass**: the linker keeps every shader that
   wrote the colour before it, the shadow pass inherits the main pass's shaders, and the shadow
   receiver among them needs `shadow.proj` ("Missing global value"). `AlphaCutoff` works out its own
