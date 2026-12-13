@@ -111,6 +111,7 @@ class RenderTest extends utest.Test {
 	function testSplitSkinDraws() {
 		if (!Samples.fetched())
 			return;
+		FileSystem.createDirectory(OUT);
 		for (m in ["Fox", "BrainStem"]) {
 			final path = Samples.SAMPLES + "/" + m + "/glTF/" + m + ".gltf";
 			final whole = draw(path), split = draw(path, false, {maxBones: 12});
