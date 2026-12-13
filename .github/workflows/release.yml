@@ -1,0 +1,79 @@
+name: Release
+
+# A new version in haxelib.json, once the tests pass on main: the tag v<version>, a GitHub release
+# with the library's zip, and the same zip submitted to haxelib. Needs the HAXELIB_PASSWORD secret
+# (the haxelib account named in haxelib.json's contributors); without it nothing is released. Run it
+# by hand to release the current version after adding the secret.
+
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release a new version
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+    - name: The version, and whether it is out already
+      id: version
+      env:
+        HAXELIB_PASSWORD: ${{ secrets.HAXELIB_PASSWORD }}
+      run: |
+        VERSION=$(python3 -c "import json; print(json.load(open('haxelib.json'))['version'])")
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        if git ls-remote --tags origin "refs/tags/v$VERSION" | grep -q .; then
+          echo "release=false" >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION is released already."
+        elif [ -z "$HAXELIB_PASSWORD" ]; then
+          echo "release=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::Version $VERSION is not released: add the HAXELIB_PASSWORD secret, then run this workflow by hand."
+        else
+          echo "release=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Setup Haxe
+      if: steps.version.outputs.release == 'true'
+      uses: krdlab/setup-haxe@v1
+      with:
+        haxe-version: '4.3.7'
+
+    - name: The library's zip
+      if: steps.version.outputs.release == 'true'
+      run: zip -r "heaps-gltf-${{ steps.version.outputs.version }}.zip" src haxelib.json README.md LICENSE
+
+    - name: Tag
+      if: steps.version.outputs.release == 'true'
+      run: |
+        git tag "v${{ steps.version.outputs.version }}"
+        git push origin "v${{ steps.version.outputs.version }}"
+
+    - name: GitHub release
+      if: steps.version.outputs.release == 'true'
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: v${{ steps.version.outputs.version }}
+        name: heaps-gltf ${{ steps.version.outputs.version }}
+        files: heaps-gltf-${{ steps.version.outputs.version }}.zip
+        body: |
+          ${{ steps.version.outputs.version }}: see haxelib.json's release note and the README.
+
+          Gallery: https://rokodel-ai.github.io/heaps-gltf/
+
+    - name: Submit to haxelib
+      if: steps.version.outputs.release == 'true'
+      env:
+        HAXELIB_PASSWORD: ${{ secrets.HAXELIB_PASSWORD }}
+      run: haxelib submit "heaps-gltf-${{ steps.version.outputs.version }}.zip" "$HAXELIB_PASSWORD" --always

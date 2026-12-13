@@ -4,9 +4,9 @@
 	"license": "MIT",
 	"tags": ["heaps", "gltf", "glb", "3d", "model", "hmd"],
 	"description": "glTF 2.0 and GLB models for Heaps: converted to HMD, by Heaps' resource pipeline or at run time.",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"classPath": "src/",
-	"releasenote": "First version.",
+	"releasenote": "Lights (KHR_lights_punctual), morph targets, meshopt, points and lines, texture transform, GPU instancing, PBR materials; runs on HashLink and JavaScript. Tested in CI against the Khronos files; gallery at rokodel-ai.github.io/heaps-gltf.",
 	"contributors": ["bh213"],
 	"dependencies": {
 		"heaps": ""
