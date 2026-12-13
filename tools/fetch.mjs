@@ -54,17 +54,22 @@ export const SAMPLES = [
 	'Cameras',
 	'CesiumMan',
 	'CesiumMilkTruck',
+	'CompareAmbientOcclusion',
+	'CompareEmissiveStrength',
 	'Cube',
 	'Duck',
+	'EmissiveStrengthTest',
 	'Fox',
 	'InterpolationTest',
 	'Lantern',
+	'MeshoptCubeTest',
 	'MeshPrimitiveModes',
 	'MetalRoughSpheres',
 	'MetalRoughSpheresNoTextures',
 	'MorphPrimitivesTest',
-	'MultiUVTest',
+	'MorphStressTest',
 	'MultipleScenes',
+	'MultiUVTest',
 	'NegativeScaleTest',
 	'NormalTangentMirrorTest',
 	'NormalTangentTest',
@@ -73,6 +78,7 @@ export const SAMPLES = [
 	'RecursiveSkeletons',
 	'RiggedFigure',
 	'RiggedSimple',
+	'SimpleInstancing',
 	'SimpleMaterial',
 	'SimpleMeshes',
 	'SimpleMorph',
@@ -84,9 +90,12 @@ export const SAMPLES = [
 	'TextureEncodingTest',
 	'TextureLinearInterpolationTest',
 	'TextureSettingsTest',
+	'TextureTransformMultiTest',
+	'TextureTransformTest',
 	'Triangle',
 	'TriangleWithoutIndices',
 	'TwoSidedPlane',
+	'UnlitTest',
 	'VertexColorTest',
 	'WaterBottle',
 ];
@@ -102,13 +111,15 @@ mkdirSync(samples, { recursive: true });
 for (const repo of REPOS) {
 	const dir = join(samples, repo.name);
 	const stamp = join(dir, '.fetched');
-	if (!force && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === repo.commit) {
+	const paths = repo.paths ?? SAMPLES.map((m) => `Models/${m}`);
+	// The commit and the folders: a model added to the list fetches again.
+	const want = `${repo.commit}\n${paths.join('\n')}`;
+	if (!force && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === want) {
 		console.log(`${repo.name}: already at ${repo.commit.slice(0, 8)}`);
 		continue;
 	}
 	rmSync(dir, { recursive: true, force: true });
 	mkdirSync(dir, { recursive: true });
-	const paths = repo.paths ?? SAMPLES.map((m) => `Models/${m}`);
 	console.log(`${repo.name}: fetching ${paths.length} folders at ${repo.commit.slice(0, 8)}`);
 	git(dir, 'init', '-q');
 	git(dir, 'remote', 'add', 'origin', repo.url);
@@ -134,6 +145,6 @@ for (const repo of REPOS) {
 			}
 		}
 	}
-	writeFileSync(stamp, `${repo.commit}\n`);
+	writeFileSync(stamp, `${want}\n`);
 }
 console.log(`Samples are in ${samples}`);

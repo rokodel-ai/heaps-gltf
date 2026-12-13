@@ -1,0 +1,6 @@
+# The test files beside their reference images: node tools/run.mjs web
+-cp src
+-cp test
+-lib heaps
+-main Gallery
+-js build/gallery.js

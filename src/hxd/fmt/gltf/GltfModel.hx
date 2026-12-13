@@ -3,6 +3,8 @@ package hxd.fmt.gltf;
 #if !macro
 import haxe.io.Bytes;
 import hxd.fmt.gltf.Extra;
+import hxd.fmt.gltf.Shaders;
+import hxd.fmt.gltf.Morph;
 
 /**
 	A glTF model in a game: its HMD (`library`, Heaps' own) and what the converter kept beside it
@@ -92,6 +94,12 @@ class GltfModel {
 		return library.loadAnimation(name);
 	}
 
+	/** An object's morph targets and weights, or null when its mesh has none. **/
+	public static function morphOf(obj:h3d.scene.Object):Null<MorphModel> {
+		final mesh = Std.downcast(obj, h3d.scene.Mesh);
+		return mesh == null ? null : Std.downcast(mesh.primitive, MorphModel);
+	}
+
 	public function animationNames():Array<String> {
 		return [for (a in library.header.animations) a.name];
 	}
@@ -118,6 +126,14 @@ class GltfLibrary extends hxd.fmt.hmd.Library {
 		this.resolve = resolve;
 	}
 
+	/**
+		The textures made for the objects so far. In a browser an image decodes after the object is
+		made: until then its texture has `Loading` in its flags.
+	**/
+	public function texturesMade():Array<h3d.mat.Texture> {
+		return [for (t in textures) t];
+	}
+
 	public function makeGltfObject():h3d.scene.Object {
 		// Heaps' makeObject reads a folder's props.json through the current resource loader, and
 		// fails with none: a model loaded from bytes in an app without resources gets an empty one.
@@ -132,7 +148,108 @@ class GltfLibrary extends hxd.fmt.hmd.Library {
 				if (obj != null && joint != null)
 					obj.follow = joint;
 			}
+		// Each morphed object starts at its node's (or mesh's) weights.
+		if (extra != null && extra.data.morphUsers != null)
+			for (u in extra.data.morphUsers) {
+				final obj = root.name == u.model ? root : root.getObjectByName(u.model);
+				final morph = obj == null ? null : GltfModel.morphOf(obj);
+				if (morph != null)
+					morph.setWeights(u.weights, u.first);
+			}
+		if (extra != null && extra.data.lines != null)
+			for (l in extra.data.lines) {
+				final obj = root.name == l.model ? root : root.getObjectByName(l.model);
+				if (obj != null)
+					drawLines(obj, l);
+			}
 		return root;
+	}
+
+	/**
+		Points and lines, unlit, in the material's base colour times the vertices' colours: lines a
+		pixel and a half wide, points small crosses.
+	**/
+	function drawLines(obj:h3d.scene.Object, l:ExtraLines) {
+		final pos = extra.blobFloats(l.positions);
+		final col = l.colors == null ? null : extra.blobFloats(l.colors);
+		final em = extra.data.materials[l.material];
+		final base = em == null ? [1.0, 1, 1, 1] : em.baseColor;
+		final gfx = new h3d.scene.Graphics(obj);
+		gfx.name = obj.name + "_lines";
+		final mat = gfx.material;
+		mat.mainPass.enableLights = false;
+		mat.mainPass.culling = None;
+		final pbr = Std.isOfType(mat, h3d.mat.PbrMaterial);
+		if (pbr) {
+			mat.mainPass.setPassName("forward");
+			final gc = new h3d.shader.pbr.GammaCorrect();
+			gc.useEmissiveHDR = false;
+			mat.mainPass.addShader(gc);
+		}
+		// The renderer's colours: sRGB for the default one, gamma 2 for PBR (as makeMaterial).
+		inline function c(v:Float):Float
+			return pbr ? Math.sqrt(Math.max(v, 0)) : Math.pow(Math.max(v, 0), 1 / 2.2);
+		final n = Std.int(pos.length / 3);
+		inline function color(i:Int) {
+			final r = base[0] * (col == null ? 1 : col[i * 4]);
+			final g = base[1] * (col == null ? 1 : col[i * 4 + 1]);
+			final b = base[2] * (col == null ? 1 : col[i * 4 + 2]);
+			final a = (base.length > 3 ? base[3] : 1) * (col == null ? 1 : col[i * 4 + 3]);
+			gfx.setColorF(c(r), c(g), c(b), a);
+		}
+		if (l.mode == 1) {
+			gfx.lineStyle(1.5);
+			var i = 0;
+			while (i + 1 < n) {
+				color(i);
+				gfx.moveTo(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+				color(i + 1);
+				gfx.lineTo(pos[i * 3 + 3], pos[i * 3 + 4], pos[i * 3 + 5]);
+				i += 2;
+			}
+			return;
+		}
+		// Points: a small cross, a three-hundredth of the points' extent across.
+		final b = new h3d.col.Bounds();
+		for (i in 0...n)
+			b.addPos(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+		final d = Math.max(b.getSize().length() * 0.0033, 1e-4);
+		gfx.lineStyle(1);
+		for (i in 0...n) {
+			final x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+			color(i);
+			for (axis in 0...3) {
+				gfx.moveTo(x - (axis == 0 ? d : 0), y - (axis == 1 ? d : 0), z - (axis == 2 ? d : 0));
+				gfx.lineTo(x + (axis == 0 ? d : 0), y + (axis == 1 ? d : 0), z + (axis == 2 ? d : 0));
+			}
+		}
+	}
+
+	/** A geometry with morph targets is made again for each object: each has its own weights. **/
+	override function makePrimitive(model:hxd.fmt.hmd.Data.Model):h3d.prim.HMDModel {
+		final morph = morphOf(model.geometry);
+		if (morph == null || model.isCollider())
+			return super.makePrimitive(model);
+		return new MorphModel(model, header.dataPosition, this, morph, extra);
+	}
+
+	function morphOf(geometry:Int):Null<ExtraMorph> {
+		if (extra == null || extra.data.morphs == null)
+			return null;
+		for (m in extra.data.morphs)
+			if (m.geometry == geometry)
+				return m;
+		return null;
+	}
+
+	/** An animation that moves morph target weights plays them beside Heaps' own tracks. **/
+	override function makeAnimation(a:hxd.fmt.hmd.Data.Animation):h3d.anim.BufferAnimation {
+		final b = super.makeAnimation(a);
+		if (extra != null && extra.data.morphAnimations != null)
+			for (ma in extra.data.morphAnimations)
+				if (ma.animation == a.name)
+					return MorphAnimation.of(b, ma.tracks, extra);
+		return b;
 	}
 
 	override function makeMaterial(model:hxd.fmt.hmd.Data.Model, mid:Int, loadTexture:String->h3d.mat.Texture):h3d.mat.Material {
@@ -147,51 +264,236 @@ class GltfLibrary extends hxd.fmt.hmd.Library {
 				mat.normalMap = imageByPath(hm.normalMap);
 			return mat;
 		}
-		final c = em.baseColor;
-		mat.color.set(c[0], c[1], c[2], c.length > 3 ? c[3] : 1);
-		if (em.baseColorTexture != null)
-			mat.texture = texture(em.baseColorTexture);
-		if (em.normalTexture != null)
-			mat.normalMap = texture(em.normalTexture);
-		if (em.vertexColor)
-			mat.mainPass.addShader(new h3d.shader.VertexColor());
-		if (em.doubleSided)
+		// glTF's colours are linear. Heaps' default renderer draws without gamma, as an image's colours
+		// are, so there they are made sRGB; its PBR one squares the colour it is given (gamma 2).
+		final pbr = Std.isOfType(mat, h3d.mat.PbrMaterial);
+		final c = pbr ? [for (k => v in em.baseColor) k < 3 ? Math.sqrt(Math.max(v, 0)) : v] : srgb(em.baseColor);
+		mat.color.set(c[0], c[1], c[2], em.baseColor.length > 3 ? em.baseColor[3] : 1);
+		final base = em.baseColorTexture;
+		if (base != null) {
+			// Wrapping across and down apart: the texture repeats, and a shader does the rest.
+			final apart = base.wrapS != base.wrapT;
+			mat.texture = texture(base, apart ? Repeat : null);
+			if (apart && mat.texture != null) {
+				final w = new UVWrap();
+				w.clampU = base.wrapS == 33071;
+				w.mirrorU = base.wrapS == 33648;
+				w.clampV = base.wrapT == 33071;
+				w.mirrorV = base.wrapT == 33648;
+				w.halfTexel.set(0.5 / mat.texture.width, 0.5 / mat.texture.height);
+				mat.mainPass.addShader(w);
+			}
+		}
+		if (em.normalTexture != null) {
+			final scale = em.normalScale == null ? 1.0 : em.normalScale;
+			if (scale == 1)
+				mat.normalMap = texture(em.normalTexture);
+			else {
+				final tex = texture(em.normalTexture);
+				if (tex != null) {
+					final s = new ScaledNormalMap();
+					s.texture = tex;
+					s.scale = scale;
+					mat.mainPass.addShader(s);
+				}
+			}
+		}
+		// A material shared by a mesh with colours and one without: only where this model has them.
+		final colorInput = model.geometry < 0 ? null : [
+			for (i in header.geometries[model.geometry].vertexFormat.getInputs()) if (i.name == "color") i
+		][0];
+		if (em.vertexColor && colorInput != null) {
+			if (colorInput.type == DVec4) {
+				final s = new VertexColorAlphaSRGB();
+				s.pbr = pbr;
+				mat.mainPass.addShader(s);
+			} else {
+				final s = new VertexColorSRGB();
+				s.pbr = pbr;
+				mat.mainPass.addShader(s);
+			}
+		}
+		final flat = extra.data.flatNormals != null && extra.data.flatNormals.indexOf(model.geometry) >= 0;
+		if (flat)
+			mat.mainPass.addShader(new FlatNormal());
+		if (em.doubleSided) {
 			mat.mainPass.culling = None;
+			// A back face is lit as the side it shows, not as the front (flat normals face the camera).
+			if (!flat && mat.mainPass.getShader(h3d.shader.FlipBackFaceNormal) == null)
+				mat.mainPass.addShader(new h3d.shader.FlipBackFaceNormal());
+		}
 		if (em.unlit)
 			mat.mainPass.enableLights = false;
+		if (pbr)
+			pbrProps(mat, em);
+		else
+			emission(mat, em);
 		switch em.alphaMode {
 			case "BLEND":
 				mat.blendMode = Alpha;
 			case "MASK":
-				if (mat.textureShader != null) {
-					mat.textureShader.killAlpha = true;
-					mat.textureShader.killAlphaThreshold = em.alphaCutoff;
-				}
+				final cut = new AlphaCutoff();
+				cut.cutoff = em.alphaCutoff;
+				cut.alpha = em.baseColor.length > 3 ? em.baseColor[3] : 1;
+				cut.hasTexture = mat.texture != null;
+				if (mat.texture != null)
+					cut.texture = mat.texture;
+				cut.hasVertexAlpha = em.vertexColor && colorInput != null && colorInput.type == DVec4;
+				mat.mainPass.addShader(cut);
 			default:
 		}
+		if (pbr)
+			pbrPasses(mat, em, model);
 		return mat;
 	}
 
-	function texture(t:ExtraTexture):Null<h3d.mat.Texture> {
+	/**
+		Heaps' PBR renderer lights in a deferred pass, which can neither show what is behind a
+		see-through surface nor leave one unlit: those are drawn in its forward passes, after the
+		lighting. Emission is a pass of its own, added over the lit picture.
+	**/
+	function pbrPasses(mat:h3d.mat.Material, em:ExtraMaterial, model:hxd.fmt.hmd.Data.Model) {
+		final blend = em.alphaMode == "BLEND";
+		if (em.unlit) {
+			mat.mainPass.setPassName(blend ? "forwardAlpha" : "forward");
+			// The renderer works in linear colour; the colour given is sRGB-like (squared there).
+			final gc = new h3d.shader.pbr.GammaCorrect();
+			gc.useEmissiveHDR = false;
+			gc.setPriority(-2);
+			mat.mainPass.addShader(gc);
+		} else if (blend)
+			mat.mainPass.setPassName("forwardAlpha");
+		final e = em.emissive;
+		if (em.unlit || e == null || (e[0] <= 0 && e[1] <= 0 && e[2] <= 0))
+			return;
+		final s = new EmissionPbr();
+		s.color.set(e[0], e[1], e[2]);
+		final t = em.emissiveTexture;
+		final tex = t == null ? null : texture(t);
+		s.hasTexture = tex != null;
+		if (tex != null) {
+			s.texture = tex;
+			s.useUV2 = onUV2(t, em);
+		}
+		s.setPriority(-3);
+		final p = new h3d.mat.Pass("forwardAlpha", null, mat.mainPass);
+		p.enableLights = false;
+		p.culling = mat.mainPass.culling;
+		p.depth(false, LessEqual);
+		p.blend(One, One);
+		p.addShader(s);
+		mat.addPass(p);
+	}
+
+	/** Linear colour channels as sRGB (alpha, a fourth, as it is). **/
+	public static function srgb(c:Array<Float>):Array<Float> {
+		return [for (k => v in c) k < 3 ? Math.pow(Math.max(v, 0), 1 / 2.2) : v];
+	}
+
+	/** Whether texture `t` reads the second coordinates (`uv2`) rather than the material's. **/
+	static function onUV2(t:ExtraTexture, em:ExtraMaterial):Bool {
+		return t.texCoord == 1 && em.uvSet != 1 && t.transform == null;
+	}
+
+	/** Emission for Heaps' default renderer: added after lighting, in its own colour. **/
+	function emission(mat:h3d.mat.Material, em:ExtraMaterial) {
+		final e = em.emissive == null ? null : srgb(em.emissive);
+		final t = em.emissiveTexture;
+		if (e == null || (e[0] == 0 && e[1] == 0 && e[2] == 0))
+			return;
+		final tex = t == null ? null : texture(t);
+		if (tex == null) {
+			final s = new Emissive();
+			s.color.set(e[0], e[1], e[2]);
+			mat.mainPass.addShader(s);
+		} else {
+			final s = new EmissiveTexture();
+			s.color.set(e[0], e[1], e[2]);
+			s.texture = tex;
+			s.useUV2 = onUV2(t, em);
+			mat.mainPass.addShader(s);
+		}
+	}
+
+	/**
+		Metal, roughness, occlusion and emission for Heaps' PBR renderer, in place of the values it
+		gives every material. Its emission is a strength over the base colour, so glTF's colour of
+		emission becomes the strongest of its channels.
+	**/
+	function pbrProps(mat:h3d.mat.Material, em:ExtraMaterial) {
+		for (old in [mat.mainPass.getShader(h3d.shader.pbr.PropsValues), mat.mainPass.getShader(h3d.shader.pbr.PropsTexture)])
+			if (old != null)
+				mat.mainPass.removeShader(old);
+		// glTF's emission is a pass of its own (pbrPasses), not Heaps' strength over the base colour.
+		final emissive = 0.0;
+		final mr = em.metallicRoughnessTexture == null ? null : texture(em.metallicRoughnessTexture);
+		final ao = em.occlusionTexture == null ? null : texture(em.occlusionTexture);
+		if (mr == null && ao == null) {
+			final s = new PbrProps();
+			s.metalnessValue = em.metallic;
+			s.roughnessValue = em.roughness;
+			s.emissiveValue = emissive;
+			mat.mainPass.addShader(s);
+			return;
+		}
+		final s = new PbrPropsTextured();
+		s.metalnessValue = em.metallic;
+		s.roughnessValue = em.roughness;
+		s.emissiveValue = emissive;
+		s.hasMetalRough = mr != null;
+		s.metalRoughTexture = mr;
+		s.hasOcclusion = ao != null;
+		s.occlusionTexture = ao;
+		s.occlusionOnUV2 = ao != null && onUV2(em.occlusionTexture, em);
+		s.occlusionStrength = em.occlusionStrength == null ? 1 : em.occlusionStrength;
+		mat.mainPass.addShader(s);
+	}
+
+	function texture(t:ExtraTexture, ?wrapOverride:h3d.mat.Data.Wrap):Null<h3d.mat.Texture> {
 		// A Heaps texture has one wrap and one filter: an image used with two samplers is two.
-		final wrap = wrapOf(t);
-		final filter:h3d.mat.Data.Filter = t.magFilter == 9728 ? Nearest : Linear;
-		final key = t.image + ":" + wrap.getIndex() + ":" + filter.getIndex();
+		final wrap = wrapOverride != null ? wrapOverride : wrapOf(t);
+		final filter = filterOf(t);
+		final mip = mipOf(t);
+		final key = t.image + ":" + wrap.getIndex() + ":" + filter.getIndex() + ":" + mip.getIndex();
 		var tex = textures.get(key);
 		if (tex == null) {
 			final img = extra.data.images[t.image];
 			final bytes = extra.imageBytes(t.image);
 			if (bytes != null)
-				tex = decodeImage("gltf-image-" + t.image, bytes);
+				tex = decodeImage("gltf-image-" + t.image, bytes, mip != None);
 			else if (img.path != null)
-				tex = imageByPath(img.path);
+				tex = imageByPath(img.path, mip != None);
 			if (tex == null)
 				return null;
 			tex.wrap = wrap;
 			tex.filter = filter;
+			// An image the app made itself may have no mipmaps.
+			tex.mipMap = tex.flags.has(MipMapped) ? mip : None;
 			textures.set(key, tex);
 		}
 		return tex;
+	}
+
+	/**
+		Heaps has one filter for growing and shrinking an image: glTF's magnification filter, else
+		its minification one's own (nearest or linear).
+	**/
+	public static function filterOf(t:ExtraTexture):h3d.mat.Data.Filter {
+		if (t.magFilter != null)
+			return t.magFilter == 9728 ? Nearest : Linear;
+		return switch t.minFilter {
+			case 9728, 9984, 9986: Nearest;
+			default: Linear;
+		};
+	}
+
+	/** glTF's minification filter's mipmaps: none, the nearest level, or between two (the default). **/
+	public static function mipOf(t:ExtraTexture):h3d.mat.Data.MipMap {
+		return switch t.minFilter {
+			case 9728, 9729: None;
+			case 9984, 9985: Nearest;
+			default: Linear;
+		};
 	}
 
 	/** Heaps wraps both ways alike: where glTF's S and T differ, the one that is not repeat. **/
@@ -204,37 +506,67 @@ class GltfLibrary extends hxd.fmt.hmd.Library {
 		};
 	}
 
-	function imageByPath(path:String):Null<h3d.mat.Texture> {
+	function imageByPath(path:String, mipmaps = false):Null<h3d.mat.Texture> {
 		if (loadImage != null)
 			return loadImage(path);
 		if (resolve != null) {
 			final b = resolve(path);
-			return b == null ? null : decodeImage(path, b);
+			return b == null ? null : decodeImage(path, b, mipmaps);
 		}
 		final loader = hxd.res.Loader.currentInstance;
 		if (loader == null)
 			return null;
 		for (p in [path, joinPath(resource.entry.directory, path), joinPath(resource.entry.directory, path.split("/").pop())])
 			if (p != null && loader.exists(p))
-				return decodeImage(p, loader.load(p).entry.getBytes());
+				return decodeImage(p, loader.load(p).entry.getBytes(), mipmaps);
 		return null;
 	}
 
 	/**
 		An image's texture: by Heaps' decoder, else by format's PNG reader, which reads what Heaps'
-		does not (palette images under 8 bits); none, with a warning, when neither can.
+		does not (palette images under 8 bits); none, with a warning, when neither can. With
+		`mipmaps`, the graphics driver makes them when the image is given to it.
 	**/
-	public static function decodeImage(name:String, bytes:Bytes):Null<h3d.mat.Texture> {
+	public static function decodeImage(name:String, bytes:Bytes, mipmaps = false):Null<h3d.mat.Texture> {
+		// Heaps in a browser decodes by the name's extension (the image's type): an image kept in
+		// the model has none, so it is given the one its first bytes say.
+		final lower = name.toLowerCase();
+		if (!(StringTools.endsWith(lower, ".png") || StringTools.endsWith(lower, ".jpg") || StringTools.endsWith(lower, ".jpeg")))
+			if (bytes.length > 3 && bytes.get(0) == 0x89 && bytes.get(1) == 0x50)
+				name += ".png";
+			else if (bytes.length > 3 && bytes.get(0) == 0xFF && bytes.get(1) == 0xD8)
+				name += ".jpg";
+		// A PNG under 8 bits a channel (a palette of 16 colours, say): Heaps cannot read it, and in a
+		// browser does not say so; format's reader can.
+		final lowDepth = bytes.length > 25 && bytes.get(0) == 0x89 && bytes.get(1) == 0x50 && bytes.get(24) < 8;
 		try {
-			return hxd.res.Any.fromBytes(name, bytes).toImage().toTexture();
+			if (lowDepth)
+				throw "under 8 bits";
+			final img = hxd.res.Any.fromBytes(name, bytes).toImage();
+			if (!mipmaps)
+				return img.toTexture();
+			// Heaps gives an image's texture as many levels as its file has (a PNG or JPEG: one),
+			// whatever its flags say: this one is made from the pixels, and the driver makes the rest.
+			final pixels = img.getPixels(h3d.mat.Texture.nativeFormat);
+			final tex = new h3d.mat.Texture(pixels.width, pixels.height, [MipMapped], h3d.mat.Texture.nativeFormat);
+			tex.setName(name);
+			tex.uploadPixels(pixels);
+			pixels.dispose();
+			return tex;
 		} catch (e:Dynamic) {
 			try {
 				final png = new format.png.Reader(new haxe.io.BytesInput(bytes)).read();
 				final h = format.png.Tools.getHeader(png);
 				final pixels = new hxd.Pixels(h.width, h.height, format.png.Tools.extract32(png), BGRA);
-				return h3d.mat.Texture.fromPixels(pixels);
+				// A browser's graphics take no BGRA texture.
+				pixels.convert(h3d.mat.Texture.nativeFormat);
+				if (!mipmaps)
+					return h3d.mat.Texture.fromPixels(pixels);
+				final tex = new h3d.mat.Texture(h.width, h.height, [MipMapped], h3d.mat.Texture.nativeFormat);
+				tex.uploadPixels(pixels);
+				return tex;
 			} catch (e2:Dynamic) {
-				warnings.push('image $name: cannot be read ($e)');
+				warnings.push('image $name: cannot be read ($e2)');
 				return null;
 			}
 		}

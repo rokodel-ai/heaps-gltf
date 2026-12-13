@@ -1,0 +1,6 @@
+# The runtime in a browser: node tools/run.mjs web
+-cp src
+-cp test
+-lib heaps
+-main WebCheck
+-js build/webcheck.js

@@ -90,7 +90,93 @@ class UnitTest extends utest.Test {
 			Accessors.floats(g, 0);
 			Assert.fail("read");
 		} catch (e:GltfError) {
-			Assert.isTrue(e.message.indexOf("EXT_meshopt_compression") >= 0, e.message);
+			Assert.isTrue(e.message.indexOf("fallback") >= 0, e.message);
+		}
+	}
+
+	/**
+		Khronos' meshopt test file carries its data twice, compressed and in a fallback buffer: every
+		view decoded must be the fallback's bytes (attribute streams of both versions, triangles,
+		indices, every filter). A filter may round one unit away (the specification allows it).
+	**/
+	function testMeshoptAgainstFallback() {
+		if (!Samples.fetched())
+			return;
+		final path = Samples.SAMPLES + "/MeshoptCubeTest/glTF/MeshoptCubeTest.gltf";
+		final f = Samples.open(path);
+		final json:Dynamic = haxe.Json.parse(f.bytes.toString());
+		final g = Reader.read(f.bytes, f.name, f.resolve);
+		var checked = 0;
+		final modes = new Map<String, Bool>();
+		for (i in 0...json.bufferViews.length) {
+			final v:Dynamic = json.bufferViews[i];
+			final m:Dynamic = v.extensions == null ? null : v.extensions.KHR_meshopt_compression;
+			if (m == null)
+				continue;
+			final fallback = g.buffers[v.buffer].sub(v.byteOffset == null ? 0 : v.byteOffset, v.byteLength);
+			final decoded = g.viewBytes(i);
+			final filter:String = m.filter == null ? "NONE" : m.filter;
+			modes.set(m.mode + "/" + filter + "/v" + (m.mode == "ATTRIBUTES" ? g.buffers[m.buffer].get(m.byteOffset) & 15 : 0), true);
+			var worst = 0;
+			if (m.mode == "TRIANGLES") {
+				// The encoder may start a triangle at another corner (the winding kept).
+				final wide = m.byteStride == 4;
+				inline function idx(b:Bytes, i:Int)
+					return wide ? b.getInt32(i * 4) : b.getUInt16(i * 2);
+				var t = 0;
+				while (t * 3 < m.count) {
+					final a = [for (k in 0...3) idx(decoded, t * 3 + k)];
+					final b = [for (k in 0...3) idx(fallback, t * 3 + k)];
+					var same = false;
+					for (r in 0...3)
+						if (a[r] == b[0] && a[(r + 1) % 3] == b[1] && a[(r + 2) % 3] == b[2])
+							same = true;
+					if (!same)
+						worst = 99;
+					t++;
+				}
+			} else if (filter == "EXPONENTIAL" || filter == "NONE")
+				worst = decoded.compare(fallback) == 0 ? 0 : 99;
+			else {
+				// Components of 1 or 2 bytes, compared as numbers.
+				final wide = m.byteStride == 8;
+				var k = 0;
+				while (k < decoded.length) {
+					final a = wide ? decoded.getUInt16(k) : decoded.get(k);
+					final b = wide ? fallback.getUInt16(k) : fallback.get(k);
+					final mod = wide ? 0x10000 : 0x100;
+					final d = Std.int(Math.min((a - b + mod) % mod, (b - a + mod) % mod));
+					worst = Std.int(Math.max(worst, d));
+					k += wide ? 2 : 1;
+				}
+			}
+			Assert.isTrue(worst <= 1, 'view $i (${m.mode}, $filter): differs from the fallback by $worst');
+			checked++;
+		}
+		Assert.isTrue(checked > 40, 'only $checked views checked');
+		Sys.println("meshopt kinds checked: " + [for (k in modes.keys()) k].join(", "));
+	}
+
+	/**
+		BrainStem compressed twice, with the attribute stream's version 1 (KHR) and version 0 (EXT):
+		big streams (blocks after the first), every channel mode. Each view decodes the same.
+	**/
+	function testMeshoptVersionsAgree() {
+		if (!Samples.fetched())
+			return;
+		final dir = Samples.SAMPLES + "/BrainStem/";
+		final a = Samples.open(dir + "glTF-Meshopt/BrainStem.gltf"), b = Samples.open(dir + "glTF-Meshopt-EXT/BrainStem.gltf");
+		final ga = Reader.read(a.bytes, a.name, a.resolve), gb = Reader.read(b.bytes, b.name, b.resolve);
+		for (i in 0...ga.root.bufferViews.length) {
+			final x = ga.viewBytes(i), y = gb.viewBytes(i);
+			var first = -1;
+			for (k in 0...x.length)
+				if (x.get(k) != y.get(k)) {
+					first = k;
+					break;
+				}
+			final stride = ga.root.bufferViews[i].byteStride;
+			Assert.isTrue(first < 0, 'view $i (stride $stride): first differs at byte $first (element ${stride == null ? -1 : Std.int(first / stride)})');
 		}
 	}
 
@@ -127,6 +213,45 @@ class UnitTest extends utest.Test {
 		Assert.equals(h3d.mat.Data.Wrap.Repeat, hxd.fmt.gltf.GltfModel.GltfLibrary.wrapOf(t(10497, 10497)));
 		Assert.equals(h3d.mat.Data.Wrap.Clamp, hxd.fmt.gltf.GltfModel.GltfLibrary.wrapOf(t(10497, 33071)));
 		Assert.equals(h3d.mat.Data.Wrap.Mirror, hxd.fmt.gltf.GltfModel.GltfLibrary.wrapOf(t(33648, 10497)));
+	}
+
+	/** Morph targets: named, starting at the mesh's weights, each object with weights of its own. **/
+	function testMorphWeights() {
+		final b = Bytes.alloc(72);
+		final tri = [0., 0, 0, 1, 0, 0, 0, 0, 1];
+		for (i => v in tri)
+			b.setFloat(i * 4, v);
+		b.setFloat(36 + 4, 2); // the target lifts the first corner by 2 on glTF's y
+		final json = {
+			asset: {version: "2.0"},
+			buffers: [{byteLength: 72, uri: "data:application/octet-stream;base64," + haxe.crypto.Base64.encode(b)}],
+			bufferViews: [{buffer: 0, byteLength: 72}],
+			accessors: [
+				{bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 0, 1]},
+				{bufferView: 0, byteOffset: 36, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [0, 2, 0]}
+			],
+			meshes: [{primitives: [{attributes: {POSITION: 0}, targets: [{POSITION: 1}]}], weights: [0.5], extras: {targetNames: ["lift"]}}],
+			nodes: [{mesh: 0, name: "tri"}],
+			scenes: [{nodes: [0]}]
+		};
+		final model = hxd.fmt.gltf.GltfModel.fromBytes("m.gltf", Bytes.ofString(haxe.Json.stringify(json)));
+		inline function highest(o:h3d.scene.Object):Float {
+			final m = hxd.fmt.gltf.GltfModel.morphOf(o.getObjectByName("tri"));
+			final bytes = m.vertexBytes();
+			final stride = Std.int(bytes.length / 3);
+			var top = -1.0;
+			for (v in 0...3)
+				top = Math.max(top, bytes.getFloat(v * stride + 8)); // Heaps' z is glTF's y
+			return top;
+		}
+		final a = model.makeObject(), c = model.makeObject();
+		final morph = hxd.fmt.gltf.GltfModel.morphOf(a.getObjectByName("tri"));
+		Assert.notNull(morph);
+		Assert.equals(0, morph.targetIndex("lift"));
+		Assert.floatEquals(1, highest(a));
+		morph.setWeight(0, 1);
+		Assert.floatEquals(2, highest(a));
+		Assert.floatEquals(1, highest(c));
 	}
 
 	function testStrideAndSparse() {

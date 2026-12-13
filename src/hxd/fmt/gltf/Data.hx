@@ -55,6 +55,7 @@ typedef Node = {
 	@:optional var rotation:Array<Float>;
 	@:optional var scale:Array<Float>;
 	@:optional var weights:Array<Float>;
+	@:optional var extensions:Dynamic;
 }
 
 typedef Mesh = {
@@ -101,6 +102,7 @@ typedef BufferView = {
 	@:optional var byteStride:Int;
 	@:optional var target:Int;
 	@:optional var name:String;
+	@:optional var extensions:Dynamic;
 }
 
 typedef Buffer = {

@@ -7,23 +7,32 @@ file is for an agent changing it.
 
 | File | What it is |
 |---|---|
-| `src/hxd/fmt/gltf/Reader.hx` | GLB/`.gltf` to a `Gltf` (JSON, buffers); `GltfError` for every refusal |
+| `src/hxd/fmt/gltf/Reader.hx` | GLB/`.gltf` to a `Gltf` (JSON, buffers); `GltfError` for every refusal; meshopt views decoded here into buffers of their own |
+| `src/hxd/fmt/gltf/Meshopt.hx` | The meshopt codecs (attributes v0/v1, triangles, indices) and filters, from the KHR spec |
 | `src/hxd/fmt/gltf/Accessors.hx` | Accessor data as floats or ints: every component type, stride, sparse, matrix padding |
 | `src/hxd/fmt/gltf/Mat.hx` | Column-major 4x4 matrices; glTF to Heaps space (`toHeapsSpace`, `toPosition`) |
 | `src/hxd/fmt/gltf/ToHmd.hx` | The converter: nodes, skeletons, geometry, materials, animations |
 | `src/hxd/fmt/gltf/Extra.hx` | The tail after the HMD: what HMD has no field for |
-| `src/hxd/fmt/gltf/GltfModel.hx` | Run time: a model from a resource or from bytes; `GltfLibrary` applies the tail's materials |
+| `src/hxd/fmt/gltf/GltfModel.hx` | Run time: a model from a resource or from bytes; `GltfLibrary` applies the tail's materials, makes morphing primitives and animations |
+| `src/hxd/fmt/gltf/Morph.hx` | `MorphModel` (an HMD primitive moved by target weights on the CPU) and `MorphAnimation` (a `BufferAnimation` that also sets weights) |
+| `src/hxd/fmt/gltf/Shaders.hx` | The material shaders: per-axis wrap, sRGB vertex colour (with alpha), flat normals, scaled normal map, alpha cut-off, emission, PBR props |
 | `src/hxd/fmt/gltf/Convert.hx`, `Init.hx` | Heaps' resource converter, and the macro that turns it on |
 | `tools/Gltf2Hmd.hx` | The command-line converter; `--dump` and `.hmd` input print what an HMD holds |
 | `tools/fetch.mjs`, `tools/run.mjs` | Fetch the Khronos files; build and run the tests |
 | `test/Oracle.hx` | An independent glTF evaluator: it must not share code with `src/` |
-| `test/HeapsSide.hx` | Reads back the triangles Heaps draws, skins through Heaps' own palette |
+| `test/HeapsSide.hx` | Reads back the triangles Heaps draws, skins through Heaps' own palette (split skins too), morphs from the CPU copy |
+| `test/SameOnJs.hx` | The converter for HL and node: `run.mjs js` compares their output for every test file |
+| `test/WebCheck.hx`, `test/web/` | The runtime in a browser: `run.mjs web` serves it on 127.0.0.1:8137 |
+| `test/Gallery.hx`, `test/web/gallery.*` | The gallery: each test file's reference beside heaps-gltf's picture, from `build/gallery-index.json`; PBR under three measured lights (`looks`); notes saved to `test/review-notes.json`; `reviewCapture()` in the page's console writes pictures to `test/out/review/` |
 
 ## Commands
 
 ```
 node tools/run.mjs test [--verbose]          # every test, ~30 s; a window opens while they run
 HEAPS_GLTF_ONLY=UnitTest hl build/test.hl    # one class, after haxe test/test.hxml
+HEAPS_GLTF_ONLY=RenderTest HEAPS_GLTF_MODELS=Duck hl build/test.hl   # one render, in a second
+node tools/run.mjs js                        # the converter on node and HL: the same output
+node tools/run.mjs web                       # build the gallery and browser check, serve them (stop it after)
 haxe tools/gltf2hmd.hxml && hl build/gltf2hmd.hl file.glb out.hmd --dump
 ```
 
@@ -47,9 +56,38 @@ need a GPU and open a window.
   catches `hxd.res.NotFound` (`NoFiles` in GltfModel.hx).
 - **Joint objects update once per drawn frame** (`skin.lastFrame`): a test that reads positions
   without drawing must advance it (`HeapsSide.newFrame`).
-- **Heaps' PNG reader** refuses palette images under 8 bits: `GltfLibrary.decodeImage` falls back
-  to format's PNG reader.
+- **Heaps' PNG reader** refuses palette images under 8 bits (in a browser without an error):
+  `GltfLibrary.decodeImage` reads those with format's PNG reader, converted to the native format
+  (WebGL has no BGRA texture).
+- **Heaps' image loader ignores `MipMapped`**: it sets `customMipLevels` to the file's own level
+  count (one for PNG and JPEG), so a texture is made from the pixels for mipmaps.
+- **A `discard` that reads `pixelColor` breaks the shadow pass**: the linker keeps every shader that
+  wrote the colour before it, the shadow pass inherits the main pass's shaders, and the shadow
+  receiver among them needs `shadow.proj` ("Missing global value"). `AlphaCutoff` works out its own
+  alpha instead.
 - **Heaps' 30 s watchdog** stops a long run without a frame: the test main turns it off.
+- **HXSL init rule**: a var written in `__init__fragment` counts as set only after that init, so
+  reading it there fails ("used without being initialized"): rewrite `calculatedUV` in
+  `fragment()`. A `@const` false branch still needs its vars set: a shader that would read
+  `calculatedUV` with no texture on the material is a class of its own, with its own varying.
+- **Heaps' forward renderer has no gamma**: glTF's linear colours are made sRGB for it; not for PBR.
+- **Morph targets are not Heaps blendshapes** (those need storage buffers and move positions
+  only): `d.shapes` stays empty, the tail holds the targets, `MorphModel` uploads moved vertices.
+- **HMD v3 animations are `BufferAnimation`s** (`Library.makeAnimation`), not `LinearAnimation`s.
+- **Skin split**: a vertex names a joint by a byte, and Heaps grows each named joint's bounds by the
+  vertex even at weight 0 (its 4th weight is `1 - w1 - w2 - w3`, which rounds): a weightless slot
+  names a joint the vertex uses. Split groups get their own vertex copies, so no joint-slot colouring.
+- **Meshopt**: a literal byte column holds the block's element count, not a multiple of 16; the XOR
+  channel's rotation is undone by rotating right; the triangle encoder may start a triangle at
+  another corner, so a fallback buffer can differ by rotation.
+- **Heaps on JS decodes images by the name's extension**: an embedded image is named by its bytes
+  (`.png`, `.jpg`) in `decodeImage`.
+- **A material can be shared by meshes with and without colours**: the vertex colour shader goes
+  only where the model's geometry has `color` (a vec4 one where its alpha is not all 1).
+- **A mesh of only points and lines has no geometry**: an empty one is an empty GPU buffer
+  ("bufferSubData: no buffer" in WebGL); its lines are in the extra data.
+- **HL vs JS**: HL writes null fields in JSON, JS omits undefined ones; HL prints 15 digits; `-0`
+  must be written as `0`; node needs `process.exit` (Heaps' main loop keeps it alive).
 - **Runtime classes stay out of the macro context**: `hxd.fmt.hmd.Library` does not compile on
   eval, so `--interp` scripts cannot use it; build scratch tools for HL.
 

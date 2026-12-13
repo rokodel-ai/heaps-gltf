@@ -30,6 +30,13 @@ typedef ToHmdOptions = {
 
 	/** Which scene (default: the file's `scene`, else the first). **/
 	@:optional var scene:Int;
+
+	/**
+		The most joints one draw of a skinned mesh may use (default 255, the most HMD holds). A skin
+		that uses more is drawn in parts, each with its own joints. A web build wants 64 or fewer:
+		WebGL gives a shader few uniforms, and each joint takes 3.
+	**/
+	@:optional var maxBones:Int;
 }
 
 /**
@@ -41,20 +48,33 @@ class ToHmdResult {
 	public var extra(default, null):ExtraData;
 	public var images(default, null):Array<Null<Bytes>>;
 	public var warnings(default, null):Array<String>;
+	/** Morph data for the tail. **/
+	public var blobs(default, null):Array<Bytes>;
 
-	public function new(data, extra, images, warnings) {
+	public function new(data, extra, images, warnings, blobs) {
 		this.data = data;
 		this.extra = extra;
 		this.images = images;
 		this.warnings = warnings;
+		this.blobs = blobs;
 	}
 
 	public function toBytes():Bytes {
 		final out = new BytesOutput();
 		new hxd.fmt.hmd.Writer(out).write(data);
-		out.write(Extra.write(extra, images));
+		out.write(Extra.write(extra, images, blobs));
 		return out.getBytes();
 	}
+}
+
+/** A geometry made: its index, its materials, and its morph target runs (one for each part). **/
+private typedef GeometryRef = {
+	geom:Int,
+	materials:Array<Int>,
+	?morphFirst:Array<Int>,
+	?morphCount:Array<Int>,
+	/** A skin drawn in parts: for each index group, its material's place in `materials` and the bind indexes its joint slots are. **/
+	?splits:Array<{material:Int, binds:Array<Int>}>
 }
 
 /** A skeleton: every skin that shares a joint with another, with the nodes between their joints. **/
@@ -96,8 +116,52 @@ private class Part {
 	public var material:Int;
 	/** The skin whose joint slots `joints` are, or -1. **/
 	public var skin:Int = -1;
+	/** Morph targets: offsets in glTF space, a value for each vertex (tangents x, y, z). **/
+	public var targets:Null<Array<{pos:Array<Float>, normal:Null<Array<Float>>, tangent:Null<Array<Float>>}>>;
+	/** A skin split by bone count: the group of joints these triangles are drawn with, or -1. **/
+	public var group:Int = -1;
+	/** Given without normals: its normals are the flat ones `flatten` made. **/
+	public var flat = false;
 
 	public function new() {}
+
+	/** The triangles `tris` (glTF's winding) of this part, with only the vertices they use. **/
+	public function subset(tris:Array<Int>):Part {
+		final remap = new Map<Int, Int>();
+		final order = [];
+		final s = new Part();
+		s.tris = [];
+		for (v in tris) {
+			var n = remap.get(v);
+			if (n == null) {
+				n = order.length;
+				remap.set(v, n);
+				order.push(v);
+			}
+			s.tris.push(n);
+		}
+		inline function pick<T>(a:Null<Array<T>>, size:Int):Null<Array<T>> {
+			return a == null ? null : [for (v in order) for (k in 0...size) a[v * size + k]];
+		}
+		s.pos = pick(pos, 3);
+		s.normal = pick(normal, 3);
+		s.tangent = pick(tangent, 4);
+		s.uv = pick(uv, 2);
+		s.uv2 = pick(uv2, 2);
+		s.color = pick(color, colorSize);
+		s.colorSize = colorSize;
+		s.joints = pick(joints, 4);
+		s.weights = pick(weights, 4);
+		s.material = material;
+		s.skin = skin;
+		s.flat = flat;
+		if (targets != null)
+			s.targets = [
+				for (t in targets)
+					{pos: pick(t.pos, 3), normal: pick(t.normal, 3), tangent: pick(t.tangent, 3)}
+			];
+		return s;
+	}
 
 	public var count(get, never):Int;
 
@@ -118,14 +182,18 @@ private class Part {
 **/
 class ToHmd {
 	/** Extensions a file may require: what they change is read, or needs nothing done. **/
-	public static final SUPPORTED_REQUIRED = ["KHR_mesh_quantization", "KHR_materials_unlit"];
+	public static final SUPPORTED_REQUIRED = ["KHR_mesh_quantization", "KHR_materials_unlit", "EXT_mesh_gpu_instancing", "KHR_texture_transform",
+		"EXT_meshopt_compression", "KHR_meshopt_compression"];
 
 	/** Extensions read when a file uses them. **/
 	public static final SUPPORTED_USED = [
 		"KHR_mesh_quantization",
 		"KHR_materials_unlit",
 		"KHR_texture_transform",
-		"KHR_materials_emissive_strength"
+		"KHR_materials_emissive_strength",
+		"EXT_mesh_gpu_instancing",
+		"EXT_meshopt_compression",
+		"KHR_meshopt_compression"
 	];
 
 	final g:Gltf;
@@ -156,9 +224,20 @@ class ToHmd {
 	final names:haxe.DynamicAccess<String> = {};
 	final materialIndex:Map<Int, Int> = [];
 	final extraMaterials:Array<ExtraMaterial> = [];
-	final geometryCache:Map<String, {geom:Int, materials:Array<Int>}> = [];
+	final geometryCache:Map<String, GeometryRef> = [];
+	final blobs:Array<Bytes> = [];
+	final morphs:Array<ExtraMorph> = [];
+	/** Geometries every primitive of which came without normals. **/
+	final flatGeometries:Array<Int> = [];
+	final lines:Array<ExtraLines> = [];
+	final morphUsers:Array<ExtraMorphUser> = [];
+	final morphAnimations:Array<ExtraMorphAnimation> = [];
+	/** A node's morphed models (an instanced node has several): model, first target, count. **/
+	final nodeMorph:Map<Int, Array<{model:String, first:Int, count:Int}>> = [];
 	var images:Array<Null<Bytes>> = [];
 	var extraImages:Array<ExtraImage> = [];
+	/** Joints a draw may use; a triangle has at most 12 (3 corners, 4 each). **/
+	var maxBones = 255;
 
 	public static function convert(gltf:Gltf, ?options:ToHmdOptions):ToHmdResult {
 		return new ToHmd(gltf, options).run();
@@ -170,6 +249,8 @@ class ToHmd {
 		sampling = options != null && options.sampling != null ? options.sampling : 30;
 		texturePath = options != null && options.texturePath != null ? options.texturePath : p -> p;
 		sceneIndex = options == null ? null : options.scene;
+		if (options != null && options.maxBones != null)
+			maxBones = Std.int(Math.max(12, Math.min(255, options.maxBones)));
 	}
 
 	function warn(message:String) {
@@ -216,7 +297,16 @@ class ToHmd {
 			names: names,
 			warnings: warnings
 		};
-		return new ToHmdResult(d, extra, images, warnings);
+		if (flatGeometries.length > 0)
+			extra.flatNormals = flatGeometries;
+		if (lines.length > 0)
+			extra.lines = lines;
+		if (morphs.length > 0) {
+			extra.morphs = morphs;
+			extra.morphUsers = morphUsers;
+			extra.morphAnimations = morphAnimations;
+		}
+		return new ToHmdResult(d, extra, images, warnings, blobs);
 	}
 
 	// ---- Names ----
@@ -470,8 +560,7 @@ class ToHmd {
 				}
 				sk.bindOfSkin.set(s, slots);
 			}
-			if (sk.ibm.length > 255)
-				fail('a skeleton has ${sk.ibm.length} bound joints; HMD can hold 255.');
+			// More bound joints than a vertex can name (a byte each) are drawn in parts: see splitSkin.
 		}
 	}
 
@@ -567,7 +656,7 @@ class ToHmd {
 			if (node.mesh != null && !skinnedNode[i]) {
 				final m = addModel(makeName(nodeName[i] + "_mesh", "mesh"), sk.model, identityPosition());
 				m.follow = nodeName[i];
-				setMesh(m, node.mesh, false);
+				setMesh(m, node.mesh, false, i);
 			}
 			if (node.children != null)
 				for (c in node.children)
@@ -604,13 +693,48 @@ class ToHmd {
 		nodeModel[i] = mi;
 		if (node.camera != null)
 			setCamera(m, node.camera);
-		if (node.mesh != null)
-			setMesh(m, node.mesh, world(i).det3() < 0);
+		final inst = node.mesh == null ? null : instances(i);
+		if (inst != null) {
+			// EXT_mesh_gpu_instancing: a child model a copy, each with the mesh.
+			for (k => im in inst) {
+				final c = addModel(makeName(nodeName[i] + "_instance" + k, "instance"), mi, im.toHeapsSpace().toPosition());
+				setMesh(c, node.mesh, Mat.mul(world(i), im).det3() < 0, i);
+			}
+		} else if (node.mesh != null)
+			setMesh(m, node.mesh, world(i).det3() < 0, i);
 		for (sk in placedHere(i))
 			emitSkeleton(sk, mi);
 		if (node.children != null)
 			for (c in node.children)
 				visit(c, mi, null);
+	}
+
+	/** A node's EXT_mesh_gpu_instancing copies, as local matrices; null when it has none. **/
+	function instances(i:Int):Null<Array<Mat>> {
+		final n = nodes[i];
+		final ext:Dynamic = n.extensions == null ? null : Reflect.field(n.extensions, "EXT_mesh_gpu_instancing");
+		if (ext == null || ext.attributes == null)
+			return null;
+		if (n.skin != null) {
+			warn('Node $i is skinned and instanced; it is drawn once.');
+			return null;
+		}
+		final at:Dynamic = ext.attributes;
+		inline function get(name:String, size:Int):Null<Array<Float>> {
+			if (!Reflect.hasField(at, name))
+				return null;
+			final a = Accessors.floats(g, Reflect.field(at, name));
+			return a;
+		}
+		final t = get("TRANSLATION", 3), r = get("ROTATION", 4), s = get("SCALE", 3);
+		final count = t != null ? Std.int(t.length / 3) : r != null ? Std.int(r.length / 4) : s != null ? Std.int(s.length / 3) : 0;
+		if ((t != null && t.length != count * 3) || (r != null && r.length != count * 4) || (s != null && s.length != count * 3))
+			fail('node $i has instance attributes of different counts.');
+		return [
+			for (k in 0...count)
+				Mat.fromTRS(t == null ? [0., 0, 0] : t.slice(k * 3, k * 3 + 3), r == null ? [0., 0, 0, 1] : r.slice(k * 4, k * 4 + 4),
+					s == null ? [1., 1, 1] : s.slice(k * 3, k * 3 + 3))
+		];
 	}
 
 	function placedHere(i:Int):Array<Skeleton> {
@@ -673,11 +797,34 @@ class ToHmd {
 		m.skin = hs;
 
 		final parts = [];
-		for (i in sk.meshNodes)
+		for (i in sk.meshNodes) {
 			parts.push({mesh: nodes[i].mesh, skin: nodes[i].skin});
+			for (prim in g.root.meshes[nodes[i].mesh].primitives)
+				if (prim.mode != null && prim.mode < 4) {
+					warn('Mesh ${nodes[i].mesh} is skinned and has points or lines; they are left out.');
+					break;
+				}
+		}
 		final geo = buildGeometry(parts, sk, false);
 		m.geometry = geo.geom;
 		m.materials = geo.materials;
+		if (geo.splits != null) {
+			final jointOfBind = new Map<Int, Int>();
+			for (i => j in hs.joints)
+				if (j.bind >= 0)
+					jointOfBind.set(j.bind, i);
+			hs.split = [
+				for (s in geo.splits) {
+					final ss = new hxd.fmt.hmd.Data.SkinSplit();
+					ss.materialIndex = s.material;
+					ss.joints = [for (b in s.binds) jointOfBind.get(b)];
+					ss;
+				}
+			];
+		}
+		if (geo.morphFirst != null)
+			for (k => i in sk.meshNodes)
+				addMorphUser(m.name, geo.geom, i, geo.morphFirst[k], geo.morphCount[k]);
 	}
 
 	/**
@@ -705,10 +852,95 @@ class ToHmd {
 		return p;
 	}
 
-	function setMesh(m:HModel, mesh:Int, mirrored:Bool) {
+	function setMesh(m:HModel, mesh:Int, mirrored:Bool, node:Int) {
+		// Only points and lines: no geometry (an empty one is an empty buffer to the graphics driver).
+		final prims = g.root.meshes != null && mesh >= 0 && mesh < g.root.meshes.length ? g.root.meshes[mesh].primitives : null;
+		if (prims != null && prims.length > 0 && Lambda.foreach(prims, p -> p.mode != null && p.mode < 4)) {
+			addLines(m.name, mesh);
+			return;
+		}
 		final geo = buildGeometry([{mesh: mesh, skin: -1}], null, mirrored);
 		m.geometry = geo.geom;
 		m.materials = geo.materials;
+		if (geo.morphFirst != null)
+			addMorphUser(m.name, geo.geom, node, geo.morphFirst[0], geo.morphCount[0]);
+		addLines(m.name, mesh);
+	}
+
+	/**
+		A mesh's points and lines, for model `model`: HMD has triangles only, so they go in the
+		extra data, in Heaps' space, loops and strips made segments.
+	**/
+	function addLines(model:String, mesh:Int) {
+		for (prim in g.root.meshes[mesh].primitives) {
+			final mode = prim.mode == null ? 4 : prim.mode;
+			if (mode >= 4 || !prim.attributes.exists("POSITION"))
+				continue;
+			if (prim.indices != null)
+				checkNoRestart(prim.indices, mesh);
+			final pos = Accessors.floats(g, prim.attributes.get("POSITION"));
+			final count = Std.int(pos.length / 3);
+			final idx = prim.indices != null ? Accessors.ints(g, prim.indices) : [for (i in 0...count) i];
+			for (i in idx)
+				if (i < 0 || i >= count)
+					fail('mesh $mesh has index $i, past its $count vertices.');
+			final order = switch mode {
+				case 0: idx;
+				case 1: idx.slice(0, idx.length - idx.length % 2);
+				case 2: idx.length < 2 ? [] : [for (k in 0...idx.length) for (e in [idx[k], idx[(k + 1) % idx.length]]) e];
+				default: [for (k in 0...idx.length - 1) for (e in [idx[k], idx[k + 1]]) e];
+			};
+			if (order.length == 0)
+				continue;
+			final v = new haxe.ds.Vector<Float>(order.length * 3);
+			for (k => i in order) {
+				final x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+				v[k * 3] = Mat.hx(x, y, z);
+				v[k * 3 + 1] = Mat.hy(x, y, z);
+				v[k * 3 + 2] = Mat.hz(x, y, z);
+			}
+			final l:ExtraLines = {model: model, mode: mode == 0 ? 0 : 1, positions: addBlob(v), material: material(prim.material)};
+			if (prim.attributes.exists("COLOR_0")) {
+				final c = Accessors.floats(g, prim.attributes.get("COLOR_0"));
+				final size = Accessors.accessor(g, prim.attributes.get("COLOR_0")).type == "VEC4" ? 4 : 3;
+				final cv = new haxe.ds.Vector<Float>(order.length * 4);
+				for (k => i in order)
+					for (ch in 0...4)
+						cv[k * 4 + ch] = ch < size ? c[i * size + ch] : 1.0;
+				l.colors = addBlob(cv);
+			}
+			lines.push(l);
+		}
+	}
+
+	/** A model drawn with morph targets, its default weights from its node, else its mesh. **/
+	function addMorphUser(model:String, geom:Int, node:Int, first:Int, count:Int) {
+		if (count == 0)
+			return;
+		final n = nodes[node];
+		final mesh = g.root.meshes[n.mesh];
+		final w:Array<Float> = n.weights != null ? n.weights : mesh.weights;
+		morphUsers.push({
+			model: model,
+			geometry: geom,
+			first: first,
+			count: count,
+			weights: [for (k in 0...count) w != null && k < w.length ? w[k] : 0.0]
+		});
+		var l = nodeMorph.get(node);
+		if (l == null) {
+			l = [];
+			nodeMorph.set(node, l);
+		}
+		l.push({model: model, first: first, count: count});
+	}
+
+	function addBlob(values:haxe.ds.Vector<Float>):Int {
+		final b = Bytes.alloc(values.length * 4);
+		for (i in 0...values.length)
+			b.setFloat(i * 4, values[i] == 0 ? 0 : values[i]); // -0 written as 0, as `f` does
+		blobs.push(b);
+		return blobs.length - 1;
 	}
 
 	// ---- Materials ----
@@ -752,8 +984,11 @@ class ToHmd {
 			if (e.normalTexture != null)
 				hm.normalMap = extraImages[e.normalTexture.image].path;
 		}
-		if (gm != null && gm.occlusionTexture != null)
+		if (gm != null && gm.occlusionTexture != null) {
 			e.occlusionTexture = texture(gm.occlusionTexture);
+			final st:Null<Float> = (cast gm.occlusionTexture : Dynamic).strength;
+			e.occlusionStrength = st == null ? 1 : st;
+		}
 		if (gm != null && gm.emissiveFactor != null) {
 			var strength = 1.0;
 			if (gm.extensions != null) {
@@ -765,6 +1000,13 @@ class ToHmd {
 		}
 		if (gm != null && gm.emissiveTexture != null)
 			e.emissiveTexture = texture(gm.emissiveTexture);
+		chooseUV(e, index == null ? -1 : index);
+		// The base colour wraps across and down apart (a shader); the other textures cannot.
+		for (t in [e.normalTexture, e.metallicRoughnessTexture, e.occlusionTexture, e.emissiveTexture])
+			if (t != null && t.wrapS != t.wrapT) {
+				warn('Material $index has a texture that wraps across and down differently; Heaps wraps it the same both ways.');
+				break;
+			}
 		hm.blendMode = e.alphaMode == "BLEND" ? Alpha : None;
 		if (hm.normalMap != null)
 			hm.props = [HasExtraTextures];
@@ -773,6 +1015,52 @@ class ToHmd {
 		extraMaterials.push(e);
 		materialIndex.set(key, mi);
 		return mi;
+	}
+
+	/**
+		KHR_texture_transform's offset, rotation and scale as one matrix (translation, then rotation,
+		then scale, applied to the coordinates right to left); null when it changes nothing.
+	**/
+	static function textureTransform(tt:Dynamic):Null<Array<Float>> {
+		final o:Array<Float> = tt.offset != null ? tt.offset : [0., 0];
+		final r:Float = tt.rotation != null ? tt.rotation : 0.;
+		final s:Array<Float> = tt.scale != null ? tt.scale : [1., 1];
+		if (o[0] == 0 && o[1] == 0 && r == 0 && s[0] == 1 && s[1] == 1)
+			return null;
+		final cos = Math.cos(r), sin = Math.sin(r);
+		return [cos * s[0], sin * s[1], -sin * s[0], cos * s[1], o[0], o[1]];
+	}
+
+	static function sameTransform(a:Null<Array<Float>>, b:Null<Array<Float>>):Bool {
+		if (a == null || b == null)
+			return a == b;
+		for (k in 0...6)
+			if (Math.abs(a[k] - b[k]) > 1e-9)
+				return false;
+		return true;
+	}
+
+	/**
+		Which coordinates the geometry's `uv` holds for a material: Heaps samples every texture of a
+		material with one set. The base colour's (else the first texture's) set and transform; a
+		texture that differs is warned about, but for one on set 1 without a transform, which reads
+		`uv2`.
+	**/
+	function chooseUV(e:ExtraMaterial, index:Int) {
+		final all = [e.baseColorTexture, e.normalTexture, e.metallicRoughnessTexture, e.occlusionTexture, e.emissiveTexture].filter(t -> t != null);
+		if (all.length == 0)
+			return;
+		final first = all[0];
+		e.uvSet = first.texCoord;
+		if (first.transform != null)
+			e.uvTransform = first.transform;
+		for (t in all)
+			if (t.texCoord != e.uvSet || !sameTransform(t.transform, e.uvTransform)) {
+				if (t.texCoord == 1 && t.transform == null)
+					continue;
+				warn('Material $index reads its textures with different texture coordinates; Heaps reads them all with one set, its base colour\'s.');
+				break;
+			}
 	}
 
 	static function asciiName(s:String):String {
@@ -798,19 +1086,18 @@ class ToHmd {
 		if (g.root.images == null || source < 0 || source >= g.root.images.length)
 			fail('texture ${info.index} uses image $source, which does not exist.');
 		var texCoord = info.texCoord == null ? 0 : info.texCoord;
+		var transform:Null<Array<Float>> = null;
 		if (info.extensions != null) {
 			final tt:Dynamic = Reflect.field(info.extensions, "KHR_texture_transform");
 			if (tt != null) {
 				if (tt.texCoord != null)
 					texCoord = tt.texCoord;
-				final moved = (tt.offset != null && (tt.offset[0] != 0 || tt.offset[1] != 0))
-					|| (tt.scale != null && (tt.scale[0] != 1 || tt.scale[1] != 1))
-					|| (tt.rotation != null && tt.rotation != 0);
-				if (moved)
-					warn('A texture is moved, scaled or turned by KHR_texture_transform, which is ignored.');
+				transform = textureTransform(tt);
 			}
 		}
 		final e:ExtraTexture = {image: source, texCoord: texCoord, wrapS: 10497, wrapT: 10497};
+		if (transform != null)
+			e.transform = transform;
 		if (t.sampler != null) {
 			final samplers = g.root.samplers;
 			if (samplers == null || t.sampler < 0 || t.sampler >= samplers.length)
@@ -824,8 +1111,6 @@ class ToHmd {
 				e.magFilter = s.magFilter;
 			if (s.minFilter != null)
 				e.minFilter = s.minFilter;
-			if (e.wrapS != e.wrapT)
-				warn('Sampler ${t.sampler} wraps across and down differently, which Heaps cannot do; both wrap as ${e.wrapS != 10497 ? "across" : "down"}.');
 		}
 		return e;
 	}
@@ -852,18 +1137,15 @@ class ToHmd {
 		final mode = prim.mode == null ? 4 : prim.mode;
 		if (prim.indices != null)
 			checkNoRestart(prim.indices, meshIndex);
-		if (mode < 4) {
-			warn('Mesh $meshIndex has points or lines; only triangles are converted, the rest is left out.');
+		// Points and lines: kept beside the HMD (addLines), drawn by GltfModel.
+		if (mode < 4)
 			return null;
-		}
 		if (mode > 6)
 			fail('mesh $meshIndex has a primitive of mode $mode, which glTF does not have.');
 		if (!attrs.exists("POSITION")) {
 			warn('Mesh $meshIndex has a primitive with no positions; it is left out.');
 			return null;
 		}
-		if (prim.targets != null && prim.targets.length > 0)
-			warn('Morph targets (blend shapes) are not converted yet; the meshes are kept in their rest shape.');
 		if (prim.extensions != null && Reflect.hasField(prim.extensions, "KHR_draco_mesh_compression"))
 			fail('mesh $meshIndex is compressed with Draco, which this converter cannot read.');
 
@@ -893,6 +1175,20 @@ class ToHmd {
 		p.normal = vec("NORMAL", 3);
 		p.uv = vec("TEXCOORD_0", 2);
 		p.uv2 = vec("TEXCOORD_1", 2);
+		// The material's coordinates in `uv`, transformed: Heaps reads every texture through it.
+		final em = extraMaterials[p.material];
+		var uvTurned = false;
+		if (em.uvSet == 1 || em.uvTransform != null) {
+			final src = em.uvSet == 1 ? p.uv2 : p.uv;
+			final m = em.uvTransform;
+			if (src != null)
+				p.uv = m == null ? src.copy() : [
+					for (v in 0...count)
+						for (k in 0...2)
+							k == 0 ? m[0] * src[v * 2] + m[1] * src[v * 2 + 1] + m[4] : m[2] * src[v * 2] + m[3] * src[v * 2 + 1] + m[5]
+				];
+			uvTurned = m != null && (m[1] != 0 || m[2] != 0 || m[0] < 0 || m[3] < 0);
+		}
 		if (attrs.exists("COLOR_0")) {
 			final acc = Accessors.accessor(g, attrs.get("COLOR_0"));
 			p.colorSize = acc.type == "VEC4" ? 4 : 3;
@@ -930,10 +1226,32 @@ class ToHmd {
 				warn('Mesh $meshIndex is skinned but has no joints or weights; it follows the first joint.');
 		}
 
-		if (p.normal == null)
+		if (prim.targets != null && prim.targets.length > 0) {
+			p.targets = [];
+			for (ti => t in prim.targets) {
+				inline function delta(attr:String, size:Int):Null<Array<Float>> {
+					if (!t.exists(attr))
+						return null;
+					final a = Accessors.floats(g, t.get(attr));
+					if (a.length != count * size)
+						fail('mesh $meshIndex has morph target $ti with a $attr of the wrong size.');
+					return a;
+				}
+				final dp = delta("POSITION", 3);
+				p.targets.push({
+					pos: dp != null ? dp : [for (_ in 0...count * 3) 0.0],
+					normal: delta("NORMAL", 3),
+					tangent: delta("TANGENT", 3)
+				});
+			}
+		}
+		if (p.normal == null) {
 			flatten(p);
+			p.flat = true;
+		}
 		if (needTangents) {
-			final t = vec("TANGENT", 4);
+			// A turned or flipped texture turns its tangents: made again from the coordinates.
+			final t = uvTurned ? null : vec("TANGENT", 4);
 			p.tangent = t != null ? t : makeTangents(p);
 		}
 		return p;
@@ -1023,6 +1341,9 @@ class ToHmd {
 		p.color = spread(p.color, p.colorSize);
 		p.weights = spread(p.weights, 4);
 		p.joints = spreadInts(p.joints, 4);
+		// Flat normals are made from the positions: a target's normals no longer apply.
+		if (p.targets != null)
+			p.targets = [for (t in p.targets) {pos: spread(t.pos, 3), normal: null, tangent: spread(t.tangent, 3)}];
 		p.pos = pos;
 		p.normal = normal;
 		p.tris = [for (i in 0...n) i];
@@ -1084,9 +1405,10 @@ class ToHmd {
 			tx /= l;
 			ty /= l;
 			tz /= l;
-			// w: is cross(n, t) the bitangent's way, or against it?
+			// w: is cross(n, t) the bitangent's way, or against it? `bit` goes the way v grows, down
+			// the image; a normal map's green, and so glTF's bitangent, goes up it.
 			final cx = ny * tz - nz * ty, cy = nz * tx - nx * tz, cz = nx * ty - ny * tx;
-			final w = (cx * bit[v * 3] + cy * bit[v * 3 + 1] + cz * bit[v * 3 + 2]) < 0 ? -1.0 : 1.0;
+			final w = (cx * bit[v * 3] + cy * bit[v * 3 + 1] + cz * bit[v * 3 + 2]) > 0 ? -1.0 : 1.0;
 			out.push(tx);
 			out.push(ty);
 			out.push(tz);
@@ -1095,7 +1417,7 @@ class ToHmd {
 		return out;
 	}
 
-	function buildGeometry(parts:Array<{mesh:Int, skin:Int}>, sk:Null<Skeleton>, mirrored:Bool):{geom:Int, materials:Array<Int>} {
+	function buildGeometry(parts:Array<{mesh:Int, skin:Int}>, sk:Null<Skeleton>, mirrored:Bool):GeometryRef {
 		final key = (sk != null ? "skeleton" + skeletons.indexOf(sk) : "mesh" + parts[0].mesh) + (mirrored ? "m" : "");
 		final cached = geometryCache.get(key);
 		if (cached != null)
@@ -1113,15 +1435,30 @@ class ToHmd {
 					needTangents = true;
 			}
 		}
-		final list:Array<Part> = [];
-		for (pt in parts)
+		var list:Array<Part> = [];
+		// Morph targets: a run of the geometry's targets for each of `parts`.
+		var groupOf:Array<Int> = [];
+		final morphFirst:Array<Int> = [], morphCount:Array<Int> = [];
+		var morphTotal = 0;
+		for (pt in parts) {
+			var n = 0;
+			for (prim in meshes[pt.mesh].primitives)
+				if (prim.targets != null)
+					n = Std.int(Math.max(n, prim.targets.length));
+			morphFirst.push(morphTotal);
+			morphCount.push(n);
+			morphTotal += n;
+		}
+		for (pi => pt in parts)
 			for (prim in meshes[pt.mesh].primitives) {
 				final p = readPart(prim, pt.mesh, pt.skin, needTangents);
-				if (p != null)
+				if (p != null) {
 					list.push(p);
+					groupOf.push(pi);
+				}
 			}
 
-		var hasUV = false, hasUV2 = false, hasColor = false;
+		var hasUV = false, hasUV2 = false, hasColor = false, colorAlpha = false;
 		for (p in list) {
 			if (p.uv != null || extraMaterials[p.material].baseColorTexture != null)
 				hasUV = true;
@@ -1130,9 +1467,22 @@ class ToHmd {
 			if (p.color != null) {
 				hasColor = true;
 				extraMaterials[p.material].vertexColor = true;
+				// Alpha only where it is not all 1: the colour keeps three channels otherwise.
+				if (p.colorSize == 4) {
+					var v = 3;
+					while (v < p.color.length && p.color[v] >= 1)
+						v += 4;
+					if (v < p.color.length)
+						colorAlpha = true;
+				}
 			}
 		}
 		final skinned = sk != null;
+		final split = skinned ? splitSkin(list, groupOf, sk) : null;
+		if (split != null) {
+			list = split.list;
+			groupOf = split.groupOf;
+		}
 
 		final inputs = [new hxd.BufferFormat.BufferInput("position", DVec3), new hxd.BufferFormat.BufferInput("normal", DVec3)];
 		if (needTangents)
@@ -1142,7 +1492,7 @@ class ToHmd {
 		if (hasUV2)
 			inputs.push(new hxd.BufferFormat.BufferInput("uv2", DVec2));
 		if (hasColor)
-			inputs.push(new hxd.BufferFormat.BufferInput("color", DVec3));
+			inputs.push(new hxd.BufferFormat.BufferInput("color", colorAlpha ? DVec4 : DVec3));
 		if (skinned) {
 			inputs.push(new hxd.BufferFormat.BufferInput("weights", DVec3));
 			inputs.push(new hxd.BufferFormat.BufferInput("indexes", DBytes4));
@@ -1162,6 +1512,10 @@ class ToHmd {
 		geom.vertexPosition = out.length;
 		for (p in list) {
 			final bindOf = skinned ? sk.bindOfSkin.get(p.skin) : null;
+			// The index a vertex names a joint by: its bind index, or in a split skin its slot in the group.
+			final local = split == null ? null : split.slotOf[p.group];
+			inline function slot(bind:Int):Int
+				return local == null ? bind : (local.exists(bind) ? local.get(bind) : 0);
 			for (v in 0...p.count) {
 				final x = p.pos[v * 3], y = p.pos[v * 3 + 1], z = p.pos[v * 3 + 2];
 				final hx = Mat.hx(x, y, z), hy = Mat.hy(x, y, z), hz = Mat.hz(x, y, z);
@@ -1200,20 +1554,33 @@ class ToHmd {
 				if (hasColor) {
 					for (k in 0...3)
 						f(p.color == null ? 1 : p.color[v * p.colorSize + k]);
+					if (colorAlpha)
+						f(p.color == null || p.colorSize < 4 ? 1 : p.color[v * 4 + 3]);
 				}
 				if (skinned) {
 					if (p.weights == null) {
 						f(1);
 						f(0);
 						f(0);
-						out.writeInt32(bindOf[0]);
+						out.writeInt32(slot(bindOf[0]));
 					} else {
 						f(p.weights[v * 4]);
 						f(p.weights[v * 4 + 1]);
 						f(p.weights[v * 4 + 2]);
-						var packed = 0;
+						// A slot of no weight names a joint the vertex does use: Heaps grows each named
+						// joint's bounds by the vertex (and its fourth weight, 1 less the others, can
+						// round to a little above nothing).
+						var used = p.joints[v * 4];
 						for (k in 0...4)
-							packed |= (bindOf[p.joints[v * 4 + k]] & 0xFF) << (8 * k);
+							if (p.weights[v * 4 + k] > 0) {
+								used = p.joints[v * 4 + k];
+								break;
+							}
+						var packed = 0;
+						for (k in 0...4) {
+							final j = p.weights[v * 4 + k] > 0 ? p.joints[v * 4 + k] : used;
+							packed |= (slot(bindOf[j]) & 0xFF) << (8 * k);
+						}
 						out.writeInt32(packed);
 					}
 				}
@@ -1224,14 +1591,18 @@ class ToHmd {
 
 		// Triangles by material, the winding turned for Heaps' mirrored space (and back again for a
 		// mirrored instance, whose transform turns it once more).
+		// A split skin has an index group for each joint group instead.
 		final slots:Array<Int> = [];
+		final slotKeys:Array<Int> = [];
 		final slotTris:Array<Array<Int>> = [];
 		var base = 0;
 		for (p in list) {
-			var s = slots.indexOf(p.material);
+			final key = split == null ? p.material : p.group;
+			var s = slotKeys.indexOf(key);
 			if (s < 0) {
 				s = slots.length;
 				slots.push(p.material);
+				slotKeys.push(key);
 				slotTris.push([]);
 			}
 			final tris = slotTris[s];
@@ -1252,6 +1623,7 @@ class ToHmd {
 		if (slots.length == 0) {
 			// Nothing drawable (points or lines only): one empty slot keeps the model valid.
 			slots.push(material(null));
+			slotKeys.push(-1);
 			slotTris.push([]);
 		}
 		geom.indexCounts = [for (t in slotTris) t.length];
@@ -1266,9 +1638,216 @@ class ToHmd {
 
 		final gi = d.geometries.length;
 		d.geometries.push(geom);
-		final r = {geom: gi, materials: slots};
+		if (list.length > 0 && Lambda.foreach(list, p -> p.flat))
+			flatGeometries.push(gi);
+		final r:GeometryRef = {geom: gi, materials: slots};
+		if (split != null) {
+			// The model's materials once each; each joint group names its own.
+			final mats = [];
+			for (m in slots)
+				if (mats.indexOf(m) < 0)
+					mats.push(m);
+			r.materials = mats;
+			r.splits = [
+				for (k => s in slotKeys)
+					{material: mats.indexOf(slots[k]), binds: split.binds[s]}
+			];
+		}
+		if (morphTotal > 0) {
+			writeMorph(gi, geom, list, groupOf, parts, morphFirst, morphTotal, needTangents);
+			r.morphFirst = morphFirst;
+			r.morphCount = morphCount;
+		}
 		geometryCache.set(key, r);
 		return r;
+	}
+
+	/**
+		A skin that uses more joints than `maxBones` is drawn in parts: its triangles in groups of at
+		most that many joints (a group holds one material's triangles), each part's vertices copied
+		into its group, where a vertex names a joint by its slot in the group's list. Null when the
+		skin fits in one draw.
+	**/
+	function splitSkin(list:Array<Part>, groupOf:Array<Int>, sk:Skeleton):Null<{
+		list:Array<Part>,
+		groupOf:Array<Int>,
+		binds:Array<Array<Int>>,
+		slotOf:Array<Map<Int, Int>>
+	}> {
+		// The joints each triangle uses (weight above nothing), by bind index.
+		final used = new Map<Int, Bool>();
+		final triJoints:Array<Array<Array<Int>>> = [];
+		for (p in list) {
+			final bindOf = sk.bindOfSkin.get(p.skin);
+			final perTri = [];
+			var t = 0;
+			while (t + 2 < p.tris.length) {
+				final js:Array<Int> = [];
+				for (c in 0...3) {
+					final v = p.tris[t + c];
+					if (p.weights == null) {
+						if (js.indexOf(bindOf[0]) < 0)
+							js.push(bindOf[0]);
+						continue;
+					}
+					for (k in 0...4)
+						if (p.weights[v * 4 + k] > 0) {
+							final b = bindOf[p.joints[v * 4 + k]];
+							if (js.indexOf(b) < 0)
+								js.push(b);
+						}
+				}
+				for (b in js)
+					used.set(b, true);
+				perTri.push(js);
+				t += 3;
+			}
+			triJoints.push(perTri);
+		}
+		var count = 0;
+		for (_ in used)
+			count++;
+		if (count <= maxBones)
+			return null;
+
+		// Each triangle into the first group of its material it fits in, else a new group.
+		final groups:Array<{material:Int, binds:Array<Int>, slot:Map<Int, Int>}> = [];
+		final groupOfTri:Array<Array<Int>> = [];
+		for (pi => p in list) {
+			final gs = [];
+			for (js in triJoints[pi]) {
+				var chosen = -1;
+				for (gi => gr in groups) {
+					if (gr.material != p.material)
+						continue;
+					var extra = 0;
+					for (b in js)
+						if (!gr.slot.exists(b))
+							extra++;
+					if (gr.binds.length + extra <= maxBones) {
+						chosen = gi;
+						break;
+					}
+				}
+				if (chosen < 0) {
+					chosen = groups.length;
+					groups.push({material: p.material, binds: [], slot: new Map()});
+				}
+				final gr = groups[chosen];
+				for (b in js)
+					if (!gr.slot.exists(b)) {
+						gr.slot.set(b, gr.binds.length);
+						gr.binds.push(b);
+					}
+				gs.push(chosen);
+			}
+			groupOfTri.push(gs);
+		}
+		if (groups.length > 255)
+			fail('a skin needs ${groups.length} draws of at most $maxBones joints; HMD can hold 255. Raise maxBones.');
+		// A group with no joint at all (unweighted triangles) still needs a slot 0.
+		for (gr in groups)
+			if (gr.binds.length == 0)
+				gr.binds.push(0);
+
+		final outList = [], outGroupOf = [];
+		for (pi => p in list) {
+			final byGroup = new Map<Int, Array<Int>>();
+			final order = [];
+			for (t => gi in groupOfTri[pi]) {
+				var tris = byGroup.get(gi);
+				if (tris == null) {
+					tris = [];
+					byGroup.set(gi, tris);
+					order.push(gi);
+				}
+				tris.push(p.tris[t * 3]);
+				tris.push(p.tris[t * 3 + 1]);
+				tris.push(p.tris[t * 3 + 2]);
+			}
+			for (gi in order) {
+				final s = p.subset(byGroup.get(gi));
+				s.group = gi;
+				outList.push(s);
+				outGroupOf.push(groupOf[pi]);
+			}
+		}
+		return {
+			list: outList,
+			groupOf: outGroupOf,
+			binds: [for (gr in groups) gr.binds],
+			slotOf: [for (gr in groups) gr.slot]
+		};
+	}
+
+	/**
+		A geometry's morph targets, in its vertex order and Heaps' space: positions always, normals
+		and tangents where a target has them. The bounds grow to hold each target at full weight.
+	**/
+	function writeMorph(gi:Int, geom:HGeometry, list:Array<Part>, groupOf:Array<Int>, parts:Array<{mesh:Int, skin:Int}>, first:Array<Int>,
+			total:Int, needTangents:Bool) {
+		final vc = geom.vertexCount;
+		final pos = new haxe.ds.Vector<Float>(total * vc * 3);
+		var hasNormals = false, hasTangents = false;
+		for (p in list)
+			if (p.targets != null)
+				for (t in p.targets) {
+					if (t.normal != null)
+						hasNormals = true;
+					if (t.tangent != null && needTangents)
+						hasTangents = true;
+				}
+		final nrm = hasNormals ? new haxe.ds.Vector<Float>(total * vc * 3) : null;
+		final tan = hasTangents ? new haxe.ds.Vector<Float>(total * vc * 3) : null;
+		for (v in [pos, nrm, tan])
+			if (v != null)
+				for (i in 0...v.length)
+					v[i] = 0;
+		final bounds = geom.bounds;
+		final grow = [];
+		var base = 0;
+		for (pi => p in list) {
+			if (p.targets != null) {
+				final g0 = first[groupOf[pi]];
+				for (k => t in p.targets) {
+					final row = (g0 + k) * vc;
+					inline function put(dst:haxe.ds.Vector<Float>, src:Array<Float>, v:Int) {
+						final x = src[v * 3], y = src[v * 3 + 1], z = src[v * 3 + 2];
+						final o = (row + base + v) * 3;
+						dst[o] = Mat.hx(x, y, z);
+						dst[o + 1] = Mat.hy(x, y, z);
+						dst[o + 2] = Mat.hz(x, y, z);
+					}
+					for (v in 0...p.count) {
+						put(pos, t.pos, v);
+						final o = (row + base + v) * 3;
+						final x = p.pos[v * 3], y = p.pos[v * 3 + 1], z = p.pos[v * 3 + 2];
+						grow.push([Mat.hx(x, y, z) + pos[o], Mat.hy(x, y, z) + pos[o + 1], Mat.hz(x, y, z) + pos[o + 2]]);
+						if (nrm != null && t.normal != null)
+							put(nrm, t.normal, v);
+						if (tan != null && t.tangent != null)
+							put(tan, t.tangent, v);
+					}
+				}
+			}
+			base += p.count;
+		}
+		for (q in grow)
+			bounds.addPos(q[0], q[1], q[2]);
+		final names = [];
+		for (pi => pt in parts) {
+			final mesh:Dynamic = g.root.meshes[pt.mesh];
+			final tn:Array<String> = mesh.extras != null && mesh.extras.targetNames != null ? mesh.extras.targetNames : null;
+			final n = pi + 1 < first.length ? first[pi + 1] - first[pi] : total - first[pi];
+			for (k in 0...n)
+				names.push(tn != null && k < tn.length ? tn[k] : "target" + k);
+		}
+		final m:ExtraMorph = {geometry: gi, targets: total, names: names, positions: addBlob(pos)};
+		if (nrm != null)
+			m.normals = addBlob(nrm);
+		if (tan != null)
+			m.tangents = addBlob(tan);
+		morphs.push(m);
 	}
 
 	inline function f(v:Float) {
@@ -1307,6 +1886,7 @@ class ToHmd {
 
 	function emitAnimation(a:hxd.fmt.gltf.Data.Animation, animName:String, ai:Int) {
 		final targets = new Map<Int, Array<{path:String, times:Array<Float>, values:Array<Float>, interp:String}>>();
+		final weightChannels:Array<{node:Int, times:Array<Float>, values:Array<Float>, interp:String}> = [];
 		var duration = 0.0;
 		for (c in a.channels) {
 			if (c.target == null || c.target.node == null)
@@ -1315,7 +1895,20 @@ class ToHmd {
 			if (node < 0 || node >= nodes.length)
 				fail('animation $ai moves node $node, which does not exist.');
 			if (c.target.path == "weights") {
-				warn('Morph target weights are animated; that is not converted yet.');
+				if (!inScene[node])
+					continue;
+				if (c.sampler < 0 || c.sampler >= a.samplers.length)
+					fail('animation $ai has a channel with sampler ${c.sampler}, which does not exist.');
+				final s = a.samplers[c.sampler];
+				final times = Accessors.floats(g, s.input);
+				if (times.length > 0 && times[times.length - 1] > duration)
+					duration = times[times.length - 1];
+				weightChannels.push({
+					node: node,
+					times: times,
+					values: Accessors.floats(g, s.output),
+					interp: s.interpolation == null ? "LINEAR" : s.interpolation
+				});
 				continue;
 			}
 			if (c.target.path != "translation" && c.target.path != "rotation" && c.target.path != "scale") {
@@ -1350,6 +1943,9 @@ class ToHmd {
 		var moves = false;
 		for (n in targets.keys())
 			if (skeletonOf[n] >= 0 || nodeModel[n] >= 0)
+				moves = true;
+		for (w in weightChannels)
+			if (nodeMorph.exists(w.node))
 				moves = true;
 		if (!moves) {
 			warn('Animation $ai moves nothing that is converted; it is left out.');
@@ -1399,6 +1995,29 @@ class ToHmd {
 					writePose(o.node, targets.get(o.node), t);
 		}
 		d.animations.push(ha);
+
+		// Morph target weights, a row a frame, for each model the node draws.
+		final tracks:Array<ExtraMorphTrack> = [];
+		for (w in weightChannels) {
+			final users = nodeMorph.get(w.node);
+			if (users == null)
+				continue;
+			final count = users[0].count;
+			final per = w.interp == "CUBICSPLINE" ? 3 : 1;
+			if (w.values.length < w.times.length * count * per)
+				fail('animation $ai has fewer weights than its node\'s morph targets need.');
+			final rows = new haxe.ds.Vector<Float>(frames * count);
+			for (fi in 0...frames) {
+				final v = sample(w.times, w.values, count, w.interp, Math.min(fi / sampling, duration), false);
+				for (k in 0...count)
+					rows[fi * count + k] = v == null ? 0 : v[k];
+			}
+			final blob = addBlob(rows);
+			for (u in users)
+				tracks.push({model: u.model, first: u.first, count: count, frames: blob});
+		}
+		if (tracks.length > 0)
+			morphAnimations.push({animation: animName, tracks: tracks});
 	}
 
 	var everMoved:Map<Int, Bool>;

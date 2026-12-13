@@ -53,6 +53,42 @@ class ConformanceTest extends utest.Test {
 		Assert.isTrue(failures.length == 0, failures.join("\n"));
 	}
 
+	/** The skinned files again, drawn in parts of at most 12 joints (a web build's split, made small). **/
+	@:timeout(1200000)
+	function testSplitSkins() {
+		if (!Samples.fetched())
+			return;
+		final failures = [];
+		var split = 0;
+		for (path in Samples.samples())
+			if (path.indexOf("/glTF/") >= 0 && SKINNED.indexOf(path.split("/").slice(-3)[0]) >= 0)
+				split += check(path, true, failures, false, {maxBones: 12});
+		Assert.isTrue(failures.length == 0, failures.join("\n"));
+		Assert.isTrue(split >= 4, 'only $split files were split');
+	}
+
+	/**
+		The oracle reads a meshopt file through the same decoder: here the decoded BrainStem is held
+		against the plain one instead (the compressed file is quantized: a looser tolerance).
+	**/
+	@:timeout(600000)
+	function testMeshoptAgainstPlain() {
+		if (!Samples.fetched())
+			return;
+		final dir = Samples.SAMPLES + "/BrainStem/";
+		final plain = Samples.open(dir + "glTF/BrainStem.gltf");
+		final want = new Oracle(Reader.read(plain.bytes, plain.name, plain.resolve)).triangles();
+		for (variant in ["glTF-Meshopt", "glTF-Meshopt-EXT"]) {
+			final f = Samples.open(dir + variant + "/BrainStem.gltf");
+			final got = HeapsSide.triangles(GltfModel.fromBytes(f.name, f.bytes, f.resolve).makeObject());
+			final tol = tolerance(want) * 20;
+			final r = HeapsSide.compare(want, got, tol);
+			Assert.isTrue(r.missing == 0 && r.extra == 0, '$variant: ${r.missing} of ${want.length} missing, ${r.extra} extra (tolerance $tol, worst ${r.worst}); ${r.example}');
+		}
+	}
+
+	static final SKINNED = ["Fox", "CesiumMan", "BrainStem", "RiggedFigure", "RiggedSimple", "SimpleSkin", "RecursiveSkeletons"];
+
 	function teardownClass() {
 		writeReport();
 	}
@@ -61,15 +97,15 @@ class ConformanceTest extends utest.Test {
 		`negativeMayLoad`: the negative set's no-position files are only warned about by the
 		validator; a reader may load them (it draws nothing of the primitive).
 	**/
-	static function check(path:String, loadable:Bool, failures:Array<String>, negative = false) {
-		final short = path.split("/").slice(-2).join("/");
+	static function check(path:String, loadable:Bool, failures:Array<String>, negative = false, ?options:hxd.fmt.gltf.ToHmd.ToHmdOptions):Int {
+		final short = path.split("/").slice(-2).join("/") + (options != null && options.maxBones != null ? ' (maxBones ${options.maxBones})' : "");
 		final started = haxe.Timer.stamp();
 		if (verbose)
 			Sys.println(short + " ...");
 		final f = Samples.open(path);
 		var model:GltfModel = null;
 		try {
-			model = GltfModel.fromBytes(f.name, f.bytes, f.resolve);
+			model = GltfModel.fromBytes(f.name, f.bytes, f.resolve, options);
 		} catch (e:GltfError) {
 			final needs = unsupportedRequired(f.bytes, f.name, f.resolve);
 			if (loadable && needs != null) {
@@ -80,16 +116,16 @@ class ConformanceTest extends utest.Test {
 				row(short, "refused, should load", e.message);
 			} else
 				row(short, "refused, as it should be", e.message);
-			return;
+			return 0;
 		} catch (e:haxe.Exception) {
 			failures.push('$short: crashed: ${e.message}\n${e.stack}');
 			row(short, "crashed", e.message);
-			return;
+			return 0;
 		}
 		if (!loadable && !(negative && path.indexOf("Mesh_NoPosition") >= 0)) {
 			failures.push('$short: loaded, but a reader must refuse it');
 			row(short, "loaded, should be refused", "");
-			return;
+			return 0;
 		}
 
 		final oracle = new Oracle(Reader.read(f.bytes, f.name, f.resolve));
@@ -120,8 +156,11 @@ class ConformanceTest extends utest.Test {
 				while (seen.exists(n))
 					n = base + "_" + k++;
 				seen.set(n, true);
-				if (hmdNames.indexOf(n) < 0)
+				if (hmdNames.indexOf(n) < 0) {
+					ok = false;
+					failures.push('$short: animation $n is not in the converted model');
 					continue;
+				}
 				final anim = model.loadAnimation(n);
 				final inst = obj.playAnimation(anim);
 				final frames = anim.frameCount;
@@ -144,9 +183,17 @@ class ConformanceTest extends utest.Test {
 			}
 			notes.push('${anims.length} animations');
 		}
+		// Skins drawn in parts (maxBones).
+		var draws = 0;
+		for (m in model.library.header.models)
+			if (m.skin != null && m.skin.split != null)
+				draws += m.skin.split.length;
+		if (draws > 0)
+			notes.push('skins drawn in $draws parts');
 		row(short, ok ? "matches" : "differs", notes.concat(model.warnings).join("; "));
 		if (verbose)
 			Sys.println(short + ": " + Math.round((haxe.Timer.stamp() - started) * 1000) + " ms");
+		return draws > 0 ? 1 : 0;
 	}
 
 	static function unsupportedRequired(bytes, name, resolve):Null<String> {

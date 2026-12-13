@@ -59,8 +59,25 @@ class HeapsSide {
 					skin.forceJointsUpdateOnFrame = -1;
 					skin.syncJoints();
 				}
+				// A morphed mesh: its positions as drawn now, not as stored.
+				final morph = Std.downcast(prim, hxd.fmt.gltf.Morph.MorphModel);
+				final morphed = morph == null ? null : morph.vertexBytes();
+				final mstride = geom.vertexFormat.strideBytes;
+				// A split skin: a vertex names joints by slot in its index group's list.
+				final groupOfVertex:Array<Int> = [];
+				final splits = skin == null ? null : skin.skinData.splitJoints;
+				if (splits != null) {
+					var pos = 0;
+					for (gi => n in geom.indexCounts) {
+						for (i in pos...pos + n)
+							groupOfVertex[buf.indexes[i]] = gi;
+						pos += n;
+					}
+				}
 				for (v in 0...geom.vertexCount) {
-					final p = new h3d.col.Point(buf.vertexes[v * stride], buf.vertexes[v * stride + 1], buf.vertexes[v * stride + 2]);
+					final p = morphed == null ? new h3d.col.Point(buf.vertexes[v * stride], buf.vertexes[v * stride + 1],
+						buf.vertexes[v * stride + 2]) : new h3d.col.Point(morphed.getFloat(v * mstride), morphed.getFloat(v * mstride + 4),
+							morphed.getFloat(v * mstride + 8));
 					if (skin == null) {
 						p.transform(abs);
 						points.push([p.x, p.y, p.z]);
@@ -72,7 +89,9 @@ class HeapsSide {
 						for (k in 0...4) {
 							if (ws[k] <= 1e-7)
 								continue;
-							final bi = (packed >>> (8 * k)) & 0xFF;
+							var bi = (packed >>> (8 * k)) & 0xFF;
+							if (splits != null)
+								bi = splits[groupOfVertex[v]].joints[bi].bindIndex;
 							final q = p.clone();
 							q.transform(skin.currentPalette[bi]);
 							acc[0] += q.x * ws[k];

@@ -7,13 +7,14 @@ package hxd.fmt.gltf;
 	`Init.setup()` (`--macro hxd.fmt.gltf.Init.setup()`).
 
 	A folder's `props.json` may set the animation rate:
-	`{ "fs.convert": { "glb,gltf": { "convert": "hmd", "sampling": 60 } } }`.
+	`{ "fs.convert": { "glb,gltf": { "convert": "hmd", "sampling": 60 } } }`,`
+	and the most joints a skinned draw may use (`"maxBones": 64`, for a web build).
 **/
 class ConvertGLTF2HMD extends hxd.fs.Convert {
 	public function new() {
 		super("gltf,glb", "hmd");
 		// A change to what this writes: every converted model is converted again.
-		version = 1;
+		version = 2;
 	}
 
 	override function convert() {
@@ -30,8 +31,10 @@ class ConvertGLTF2HMD extends hxd.fs.Convert {
 			return sys.FileSystem.exists(path) ? sys.io.File.getBytes(path) : null;
 		});
 		final sampling:Null<Float> = params == null ? null : Reflect.field(params, "sampling");
+		final maxBones:Null<Int> = params == null ? null : Reflect.field(params, "maxBones");
 		final result = ToHmd.convert(gltf, {
 			sampling: sampling,
+			maxBones: maxBones,
 			texturePath: p -> normalize(resDir + p)
 		});
 		for (w in result.warnings)

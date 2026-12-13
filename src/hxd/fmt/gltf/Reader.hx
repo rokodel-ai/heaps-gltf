@@ -59,7 +59,7 @@ class Gltf {
 			throw new GltfError('$name: buffer $index does not exist.');
 		final b = buffers[index];
 		if (b == null)
-			throw new GltfError('$name: buffer $index holds compressed data (EXT_meshopt_compression), which this reader does not decompress.');
+			throw new GltfError('$name: buffer $index is a meshopt fallback with no data, and a buffer view reads it without decompressing.');
 		return b;
 	}
 
@@ -150,8 +150,8 @@ class Reader {
 				if (b.uri == null && i == 0 && bin != null) {
 					data = bin;
 				} else if (b.uri == null && isFallback(b)) {
-					// Only a size for data compressed elsewhere (EXT_meshopt_compression): nothing to
-					// read unless decompressed, which a file that needs it is refused for.
+					// Only a size for data compressed elsewhere (meshopt): the views over it are
+					// decompressed from their compressed buffer instead (decompress).
 					buffers.push(null);
 					continue;
 				} else if (b.uri == null) {
@@ -173,7 +173,43 @@ class Reader {
 				buffers.push(data);
 			}
 
+		decompress(name, root, buffers);
 		return new Gltf(name, root, buffers, resolve);
+	}
+
+	/**
+		Buffer views compressed with meshopt (`EXT_meshopt_compression`, `KHR_meshopt_compression`):
+		each decoded into a buffer of its own, the view then pointing at it, so nothing after the
+		reader knows they were compressed.
+	**/
+	static function decompress(name:String, root:Root, buffers:Array<Null<Bytes>>) {
+		if (root.bufferViews == null)
+			return;
+		for (i => v in root.bufferViews) {
+			final ext:Dynamic = v.extensions;
+			if (ext == null)
+				continue;
+			var m:Dynamic = Reflect.field(ext, "KHR_meshopt_compression");
+			if (m == null)
+				m = Reflect.field(ext, "EXT_meshopt_compression");
+			if (m == null)
+				continue;
+			final bi:Null<Int> = m.buffer;
+			if (bi == null || bi < 0 || bi >= buffers.length || buffers[bi] == null)
+				throw new GltfError('$name: buffer view $i is compressed in buffer ${m.buffer}, which does not exist or has no data.');
+			final count:Int = m.count, stride:Int = m.byteStride;
+			if (count * stride != v.byteLength)
+				throw new GltfError('$name: buffer view $i holds ${v.byteLength} bytes, but its compressed data gives $count of $stride.');
+			final offset:Int = m.byteOffset == null ? 0 : m.byteOffset;
+			final data = try {
+				Meshopt.decode(buffers[bi], offset, m.byteLength, count, stride, m.mode, m.filter);
+			} catch (e:GltfError) {
+				throw new GltfError('$name: buffer view $i: ${e.message}');
+			}
+			v.buffer = buffers.length;
+			v.byteOffset = 0;
+			buffers.push(data);
+		}
 	}
 
 	static function isFallback(b:Buffer):Bool {

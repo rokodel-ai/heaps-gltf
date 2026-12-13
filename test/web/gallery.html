@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>heaps-gltf: test files</title>
+<link rel="stylesheet" href="gallery.css">
+</head>
+<body>
+<header>
+	<h1>heaps-gltf <span>test files: the reference beside what heaps-gltf draws</span></h1>
+	<nav id="tabs"></nav>
+	<div class="tools">
+		<input id="search" type="search" placeholder="Filter by name" aria-label="Filter by name">
+		<select id="status" aria-label="Show">
+			<option value="">All results</option>
+			<option value="matches">Shape matches</option>
+			<option value="refused">Refused</option>
+			<option value="problem">Shape differs or crashed</option>
+			<option value="warnings">Has warnings</option>
+			<option value="noted">Has a note</option>
+		</select>
+		<span id="progress"></span>
+	</div>
+</header>
+<main>
+	<section id="grid" aria-label="Test files"></section>
+	<aside id="viewer">
+		<div class="viewer-head">
+			<div class="row">
+				<button id="v-prev" type="button" title="Previous file (←)">‹ Previous</button>
+				<button id="v-next" type="button" title="Next file (→)">Next ›</button>
+				<a id="v-link" class="muted" href="#">Link to this file</a>
+			</div>
+			<h2 id="v-name">Pick a file</h2>
+			<p id="v-result" class="muted">Click a card to open it here. Drag to turn the model, scroll to zoom, right-drag to move it.</p>
+		</div>
+		<div class="pair">
+			<figure>
+				<figcaption>Reference</figcaption>
+				<div class="frame"><img id="v-ref" alt=""><canvas id="v-ref-anim" hidden></canvas></div>
+			</figure>
+			<figure>
+				<figcaption>heaps-gltf, live</figcaption>
+				<div class="frame"><canvas id="webgl"></canvas></div>
+			</figure>
+		</div>
+		<div id="v-time" class="row" hidden>
+			<button id="v-play" type="button">Pause</button>
+			<input id="v-slider" type="range" min="0" max="1" step="0.001" value="0" aria-label="Time">
+			<output id="v-clock">0.00 s</output>
+		</div>
+		<div id="v-controls"></div>
+		<ul id="v-warnings"></ul>
+		<label class="notes">
+			<span>Your notes on this file <span id="v-saved" class="muted"></span></span>
+			<textarea id="v-notes" rows="3" placeholder="What looks wrong? Saved as you type, to test/review-notes.json." disabled></textarea>
+		</label>
+		<p class="about">The shape test compares every triangle heaps-gltf draws, after skinning and morphing, with an independent glTF reader; colours are not tested. heaps-gltf draws with Heaps' PBR renderer under a plain grey studio light and a sun, set to match the references' brightness: the Asset Generator's still pictures, its animated ones (lit dimmer), and the sample models' screenshots (tone mapped). The references reflect a photo, so shine and reflections differ, most on metals.</p>
+	</aside>
+</main>
+<script src="gallery.js"></script>
+<script src="/build/gallery.js"></script>
+</body>
+</html>

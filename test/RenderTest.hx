@@ -40,6 +40,15 @@ class RenderTest extends utest.Test {
 		"Avocado",
 		"Suzanne",
 		"MetalRoughSpheres",
+		"TextureTransformTest", // KHR_texture_transform: offset, rotation, scale
+		"TextureTransformMultiTest",
+		"EmissiveStrengthTest", // emission, KHR_materials_emissive_strength
+		"UnlitTest",
+		"SimpleInstancing", // EXT_mesh_gpu_instancing
+		"MorphPrimitivesTest", // morph targets at the mesh's weights, sent to the GPU
+		"MorphStressTest",
+		"MeshoptCubeTest", // meshopt; a material shared by meshes with and without vertex colours
+		"TwoSidedPlane:under", // the back face, lit as the side it shows
 	];
 
 	final rows:Array<{name:String, ours:String, theirs:Null<String>, note:String}> = [];
@@ -51,20 +60,27 @@ class RenderTest extends utest.Test {
 		if (update)
 			FileSystem.createDirectory(GOLDEN);
 		final files:Array<{name:String, path:String, shot:Null<String>}> = [];
+		// HEAPS_GLTF_MODELS=Duck,Fox: only those (and no golden of the rest is looked at).
+		final models = Sys.getEnv("HEAPS_GLTF_MODELS");
+		final picked = models == null || models == "" ? null : models.split(",");
 		if (Samples.fetched())
-			for (m in MODELS) {
+			for (entry in MODELS) {
+				final m = entry.split(":")[0];
+				if (picked != null && picked.indexOf(m) < 0)
+					continue;
 				final dir = Samples.SAMPLES + "/" + m;
 				final gltf = dir + "/glTF/" + m + ".gltf";
 				final glb = dir + "/glTF-Binary/" + m + ".glb";
 				final path = FileSystem.exists(gltf) ? gltf : FileSystem.exists(glb) ? glb : null;
 				if (path != null)
-					files.push({name: m, path: path, shot: screenshot(dir)});
+					files.push({name: StringTools.replace(entry, ":", "-"), path: path, shot: screenshot(dir)});
 			}
-		files.push({name: "kenney-character-male-a", path: "test/assets/kenney-mini-characters/character-male-a.glb", shot: null});
+		if (picked == null || picked.indexOf("kenney-character-male-a") >= 0)
+			files.push({name: "kenney-character-male-a", path: "test/assets/kenney-mini-characters/character-male-a.glb", shot: null});
 
 		var compared = 0;
 		for (f in files) {
-			final px = draw(f.path);
+			final px = draw(f.path, StringTools.endsWith(f.name, "-under"));
 			final ours = OUT + "/" + f.name + ".png";
 			File.saveBytes(ours, px.toPNG());
 			var note = "";
@@ -87,10 +103,23 @@ class RenderTest extends utest.Test {
 		Assert.isTrue(rows.length > 0);
 	}
 
+	/** A skin drawn in parts (maxBones) looks as it does drawn whole: the split palettes reach the shader. **/
+	function testSplitSkinDraws() {
+		if (!Samples.fetched())
+			return;
+		for (m in ["Fox", "BrainStem"]) {
+			final path = Samples.SAMPLES + "/" + m + "/glTF/" + m + ".gltf";
+			final whole = draw(path), split = draw(path, false, {maxBones: 12});
+			File.saveBytes(OUT + "/" + m + "-split.png", split.toPNG());
+			final d = difference(whole, split);
+			Assert.isTrue(d < 0.001, '$m drawn in parts differs from it drawn whole in ${Math.round(d * 10000) / 100}% of pixels');
+		}
+	}
+
 	/** One model drawn off screen: its bounds filling the picture, seen from glTF's front. **/
-	static function draw(path:String):hxd.Pixels {
+	static function draw(path:String, under = false, ?options:hxd.fmt.gltf.ToHmd.ToHmdOptions):hxd.Pixels {
 		final f = Samples.open(path);
-		final model = GltfModel.fromBytes(f.name, f.bytes, f.resolve);
+		final model = GltfModel.fromBytes(f.name, f.bytes, f.resolve, options);
 		final scene = new h3d.scene.Scene();
 		final obj = model.makeObject();
 		scene.addChild(obj);
@@ -102,7 +131,7 @@ class RenderTest extends utest.Test {
 		cam.fovY = 30;
 		final dist = radius / Math.tan(cam.fovY * Math.PI / 360) * 1.05;
 		// glTF's front, +Z, is Heaps' +X (glTF (x, y, z) is Heaps (z, -x, y)), a little from above.
-		final dir = new h3d.Vector(1, 0, 0.25);
+		final dir = new h3d.Vector(1, 0, under ? -0.6 : 0.25);
 		dir.normalize();
 		cam.target.set(c.x, c.y, c.z);
 		cam.pos.set(c.x + dir.x * dist, c.y + dir.y * dist, c.z + dir.z * dist);

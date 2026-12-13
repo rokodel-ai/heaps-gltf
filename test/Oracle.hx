@@ -90,6 +90,56 @@ class Oracle {
 
 	// ---- Animation ----
 
+	/**
+		Each node's morph target weights at `time` in animation `anim` (null: at rest): the node's
+		own, else its mesh's, else none; an animation's `weights` channel over them.
+	**/
+	function morphWeights(anim:Null<Int>, time:Float):Array<Null<Array<Float>>> {
+		final out:Array<Null<Array<Float>>> = [];
+		for (i => n in nodes) {
+			if (n.mesh == null)
+				continue;
+			final mesh = gltf.root.meshes[n.mesh];
+			final w:Array<Float> = n.weights != null ? n.weights : mesh.weights;
+			if (w != null)
+				out[i] = w.copy();
+			else {
+				final targets:Array<Dynamic> = mesh.primitives[0].targets;
+				if (targets != null)
+					out[i] = [for (_ in targets) 0.0];
+			}
+		}
+		if (anim != null) {
+			final a = gltf.root.animations[anim];
+			for (c in a.channels) {
+				final node = c.target.node;
+				if (node == null || c.target.path != "weights" || out[node] == null)
+					continue;
+				final smp = a.samplers[c.sampler];
+				out[node] = evaluate(Accessors.floats(gltf, smp.input), Accessors.floats(gltf, smp.output), out[node].length,
+					smp.interpolation == null ? "LINEAR" : smp.interpolation, time, false);
+			}
+		}
+		return out;
+	}
+
+	/** EXT_mesh_gpu_instancing: each instance's matrix, or null for a node without. **/
+	function instances(node:Dynamic):Null<Array<Array<Float>>> {
+		final ext:Dynamic = node.extensions == null ? null : Reflect.field(node.extensions, "EXT_mesh_gpu_instancing");
+		if (ext == null || ext.attributes == null)
+			return null;
+		final at:Dynamic = ext.attributes;
+		inline function get(name:String):Null<Array<Float>>
+			return Reflect.hasField(at, name) ? Accessors.floats(gltf, Reflect.field(at, name)) : null;
+		final t = get("TRANSLATION"), r = get("ROTATION"), s = get("SCALE");
+		final count = t != null ? Std.int(t.length / 3) : r != null ? Std.int(r.length / 4) : s != null ? Std.int(s.length / 3) : 0;
+		return [
+			for (k in 0...count)
+				trs(t == null ? [0., 0, 0] : t.slice(k * 3, k * 3 + 3), r == null ? [0., 0, 0, 1] : r.slice(k * 4, k * 4 + 4),
+					s == null ? [1., 1, 1] : s.slice(k * 3, k * 3 + 3))
+		];
+	}
+
 	/** Each node's local matrix at `time` in animation `anim` (null: at rest). **/
 	function locals(anim:Null<Int>, time:Float):Array<Array<Float>> {
 		final t:Array<Array<Float>> = [], r:Array<Array<Float>> = [], s:Array<Array<Float>> = [];
@@ -185,6 +235,7 @@ class Oracle {
 	/** Every triangle drawn, as 9 numbers (3 corners, Heaps' space and winding). **/
 	public function triangles(?anim:Int, time = 0.0):Array<Array<Float>> {
 		final local = locals(anim, time);
+		final morph = morphWeights(anim, time);
 		final world:Array<Array<Float>> = [];
 		function worldOf(i:Int):Array<Float> {
 			if (world[i] != null)
@@ -210,14 +261,27 @@ class Oracle {
 					jointMats.push(mul(worldOf(j), ibm));
 				}
 			}
-			final m = worldOf(i);
-			final mirrored = !skinned && det(m) < 0;
+			final inst = skinned ? null : instances(node);
+			final placements = inst == null ? [worldOf(i)] : [for (im in inst) mul(worldOf(i), im)];
+			for (m in placements)
 			for (prim in mesh.primitives) {
+				final mirrored = !skinned && det(m) < 0;
 				final mode = prim.mode == null ? 4 : prim.mode;
 				if (mode < 4 || !prim.attributes.exists("POSITION"))
 					continue;
 				final pos = Accessors.floats(gltf, prim.attributes.get("POSITION"));
 				final count = Std.int(pos.length / 3);
+				// Morph targets: each target's position offsets, by its weight.
+				final targets:Array<Dynamic> = prim.targets;
+				if (targets != null && morph[i] != null)
+					for (ti => tg in targets) {
+						final wt = ti < morph[i].length ? morph[i][ti] : 0.0;
+						if (wt == 0 || tg.POSITION == null)
+							continue;
+						final d = Accessors.floats(gltf, tg.POSITION);
+						for (k in 0...pos.length)
+							pos[k] += d[k] * wt;
+					}
 				final idx = prim.indices == null ? [for (k in 0...count) k] : Accessors.ints(gltf, prim.indices);
 				var joints:Array<Int> = null, weights:Array<Float> = null;
 				if (skinned && prim.attributes.exists("JOINTS_0")) {
