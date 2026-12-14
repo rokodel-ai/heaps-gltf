@@ -204,7 +204,7 @@ function site() {
 	buildGallery();
 	rmSync(out, { recursive: true, force: true });
 	const copy = (from, to = from) => cpSync(join(root, from), join(out, to), { recursive: true, filter: (p) => !p.endsWith(".fetched") });
-	for (const f of ["gallery.html", "gallery.js", "gallery.css"]) copy(`test/web/${f}`);
+	for (const f of ["gallery.html", "gallery.js", "gallery.css", "env"]) copy(`test/web/${f}`);
 	copy("build/gallery.js");
 	mkdirSync(join(out, "build"), { recursive: true });
 	writeFileSync(join(out, "build/gallery-index.json"), JSON.stringify({ ...galleryIndex(), published: true }));

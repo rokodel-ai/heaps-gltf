@@ -170,12 +170,15 @@ node tools/run.mjs all       # fetch if needed, build the command-line tool, run
 
 - **The gallery**, `/test/web/gallery.html`: every test file, its reference picture beside what
   heaps-gltf draws, with the test result; select a card to turn it in a live viewer beside the
-  reference (an animated reference plays in step with it), play its animations, move its morph
-  sliders, and step through the files with ← and →. Notes typed under a file are kept in
-  `test/review-notes.json` (not in the published gallery). Files that must be refused show the error they get. It draws with
-  Heaps' PBR renderer under a grey environment and a sun, at levels measured against the
-  references: the Asset Generator's still pictures, its animated ones (dimmer), and the sample
-  models' screenshots (tone mapped, as Khronos' viewer does).
+  reference (the Asset Generator's animated references play in step with it; a sample model's is a
+  screen recording at its own speed), play its animations, move its morph sliders, step through
+  the files with ← and →, and see both pictures full screen with F. Notes typed under a file are
+  kept in `test/review-notes.json` (not in the published gallery). Files that must be refused show
+  the error they get. It draws with Heaps' PBR renderer: the Asset Generator's files under a grey
+  environment and a sun, at levels measured against its still pictures and its animated ones
+  (dimmer); the sample models under a studio photograph (`test/web/env/`, CC0 from Poly Haven) and
+  a sun from the upper left, tone mapped as Khronos' viewer does. A model with its own lights is
+  drawn by them, with the studio dimmed and no sun.
 - **The runtime check**, `/test/web/`: 16 models loaded in one scene; it reports the errors.
 
 - **UnitTest**: GLB chunks, every accessor kind (component types, stride, sparse, matrix

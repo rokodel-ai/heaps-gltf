@@ -11,7 +11,8 @@ typedef Files = {main:Bytes, files:Map<String, Bytes>};
 typedef Capture = {url:String, camera:Null<Array<Float>>, background:Int, size:Int, times:Array<Float>, first:Bool, look:Look, done:Dynamic->Void};
 
 /** How bright the light is: exposure (stops), environment and sun strength. **/
-typedef Look = {exposure:Float, env:Float, sun:Float, ?filmic:Bool};
+/** `studio`: lit by the studio photograph (`test/web/env/`), not the plain grey; `sunDir`: where the sun shines. **/
+typedef Look = {exposure:Float, env:Float, sun:Float, ?filmic:Bool, ?studio:Bool, ?sunDir:Array<Float>};
 
 /**
 	The test files in a browser, each beside its reference image: the renderer behind
@@ -22,7 +23,8 @@ typedef Look = {exposure:Float, env:Float, sun:Float, ?filmic:Bool};
 	  each time, as PNG data URLs (or the refusal); a card's picture is one at time 0;
 	- `show(url, camera, background, first, look)`: the model in the live view (orbit with the
 	  mouse), its animations, their length and its morph targets;
-	- `setLook(name, exposure, env, sun)`: change one of the lights, "still" or "animated";
+	- `setLook(name, exposure, env, sun)`: change one of the lights, "still", "animated" or "samples";
+	- `setStudio(rotation, name, sunX, sunY, sunZ)`: turn the studio photograph, and point a look's sun;
 	- `play(which)`: null for the rest pose, "*" for every animation at once, or one by name;
 	- `pause(paused)`, `setTime(seconds)`, `time()`, `setMorph(target, index, weight)`.
 
@@ -79,7 +81,15 @@ class Gallery extends hxd.App {
 			applyLook(s3d, liveLook, live != null && live.model.lights().length > 0);
 			engine.backgroundColor = sky(liveBackground, liveLook);
 		};
+		// For finding a look: the studio photograph's turn (radians) and a look's sun direction.
+		api.setStudio = (rotation:Float, name:String, sunX:Float, sunY:Float, sunZ:Float) -> {
+			studioRotation = rotation;
+			if (studio != null)
+				studio.rotation = rotation;
+			lookOf(name).sunDir = [sunX, sunY, sunZ];
+		};
 		js.Lib.global.heapsGltf = api;
+		loadStudio();
 		js.Browser.document.dispatchEvent(new js.html.Event("heapsgltf-ready"));
 	}
 
@@ -89,10 +99,45 @@ class Gallery extends hxd.App {
 	final looks:Map<String, Look> = [
 		"still" => {exposure: 0, env: 1.3, sun: 2.6},
 		"animated" => {exposure: 0, env: 1.1, sun: 0.85},
-		// The sample models' pictures come from viewers that tone map (Khronos' own: ACES), so a
-		// bright surface is not clipped to white.
-		"samples" => {exposure: 0, env: 0.7, sun: 1.05, filmic: true},
+		// The sample models' pictures come from viewers that tone map (Khronos' own: ACES) under a
+		// studio photograph, so a bright surface is not clipped to white and a metal has something to
+		// reflect. The sun comes from the upper left and the front: from the side alone, a panel
+		// facing the camera went dark. Compared side by side: Duck's shading, the colours of
+		// TextureCoordinateTest and BoxVertexColors (no metallic value, so metal, lit by the studio).
+		"samples" => {exposure: -0.3, env: 0.8, sun: 2.0, filmic: true, studio: true, sunDir: [-0.45, 0.6, -0.65]},
 	];
+
+	/** The studio photograph as an environment, once it has loaded; captures wait for it. **/
+	var studio:Null<h3d.scene.pbr.Environment> = null;
+
+	var studioLoading = true;
+
+	/** How far the studio photograph is turned about the vertical, in radians: of four quarter
+		turns, half way round lit the samples most like their pictures. **/
+	var studioRotation = Math.PI;
+
+	/** Each scene's plain grey environment. **/
+	final neutral:Map<h3d.scene.Scene, h3d.scene.pbr.Environment> = [];
+
+	function loadStudio() {
+		js.Browser.window.fetch("env/studio_small_09_1k.hdr").then(r -> {
+			if (!r.ok)
+				throw 'status ${r.status}';
+			return r.arrayBuffer();
+		}).then(buf -> {
+			final pixels = hxd.res.Any.fromBytes("studio.hdr", Bytes.ofData(buf)).toImage().getPixels();
+			final env = new h3d.scene.pbr.Environment(h3d.mat.Texture.fromPixels(pixels), 64, 256, 10);
+			env.compute();
+			env.rotation = studioRotation;
+			studio = env;
+			studioLoading = false;
+			if (liveLook != null)
+				applyLook(s3d, liveLook, live != null && live.model.lights().length > 0);
+		}).catchError(e -> {
+			js.Browser.console.warn('The studio light could not be loaded ($e): the plain grey one is used.');
+			studioLoading = false;
+		});
+	}
 
 	function lookOf(name:Null<String>):Look {
 		return looks.exists(name) ? looks.get(name) : looks.get("still");
@@ -106,8 +151,9 @@ class Gallery extends hxd.App {
 		if (r != null) {
 			r.skyMode = Background;
 			r.env = neutralEnv();
+			neutral.set(scene, r.env);
 		}
-		new h3d.scene.pbr.DirLight(new h3d.Vector(-0.5, 0.4, -1), scene);
+		new h3d.scene.pbr.DirLight(new h3d.Vector(SUN[0], SUN[1], SUN[2]), scene);
 		applyLook(scene, lookOf("still"));
 	}
 
@@ -164,6 +210,9 @@ class Gallery extends hxd.App {
 
 	var liveBackground = 0xff000000;
 
+	/** The sun of the Asset Generator's looks: from above and the front, a little from the right. **/
+	static final SUN = [-0.5, 0.4, -1.0];
+
 	/** The environment under a model's own lights: what glTF's viewers show is mostly those lights. **/
 	static final OWN_LIGHTS_ENV = 0.25;
 
@@ -176,12 +225,17 @@ class Gallery extends hxd.App {
 		if (r != null) {
 			r.exposure = look.exposure;
 			r.toneMode = look.filmic == true ? Filmic : Linear;
+			r.env = look.studio == true && studio != null ? studio : neutral.get(scene);
 			if (r.env != null)
 				r.env.power = ownLights ? look.env * OWN_LIGHTS_ENV : look.env;
 		}
 		for (c in scene)
-			if (Std.isOfType(c, h3d.scene.pbr.DirLight))
-				(cast c : h3d.scene.pbr.DirLight).power = ownLights ? 0 : look.sun;
+			if (Std.isOfType(c, h3d.scene.pbr.DirLight)) {
+				final sun:h3d.scene.pbr.DirLight = cast c;
+				sun.power = ownLights ? 0 : look.sun;
+				final d = look.sunDir ?? SUN;
+				sun.setDirection(new h3d.Vector(d[0], d[1], d[2]));
+			}
 	}
 
 	function convert(url:String, f:Files):GltfModel {
@@ -212,6 +266,14 @@ class Gallery extends hxd.App {
 		s3d.addChild(obj);
 		live = {url: url, obj: obj, model: model};
 		frame(s3d.camera, obj, camera);
+		// The controller's own near plane is at least 0.1: a model a few centimetres across (BoomBox)
+		// would be cut away whole. The planes are frame's, for the model's size, and so is the zoom.
+		final cam = s3d.camera;
+		final dist = cam.pos.sub(cam.target).length();
+		cam.zNear = dist * 0.005;
+		cam.zFar = dist * 100;
+		controller.lockZPlanes = true;
+		controller.minDistance = dist * 0.02;
 		controller.loadFromCamera();
 		final names = model.animationNames();
 		now = 0;
@@ -297,7 +359,10 @@ class Gallery extends hxd.App {
 	var current:Null<{job:Capture, model:GltfModel, obj:h3d.scene.Object, frames:Int}> = null;
 
 	override function render(e:h3d.Engine) {
-		if (current == null && jobs.length > 0) {
+		// The studio environment is the live view's and the captures': set it back for the live view.
+		if (liveLook != null)
+			applyLook(s3d, liveLook, live != null && live.model.lights().length > 0);
+		if (current == null && jobs.length > 0 && !studioLoading) {
 			final job = jobs.shift();
 			try {
 				// Queued once its files were in: they are in the cache.

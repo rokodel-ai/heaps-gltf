@@ -241,8 +241,10 @@ async function open(item, variant) {
 		controls.append(el("div", { className: "row" }, el("label", { htmlFor: "v-anim", textContent: "Animation" }), select));
 		$("v-time").hidden = r.duration <= 0;
 		setPaused(false);
-		// A GIF reference is shown a frame at a time, at the live model's time.
-		if (item.reference && item.reference.endsWith(".gif"))
+		// The Asset Generator's GIF reference is shown a frame at a time, at the live model's time. A
+		// sample model's GIF is a screen recording on its own clock (CesiumMan's is 12.5 s of a 2 s
+		// walk), so it plays by itself, at its own speed.
+		if (item.group && item.reference && item.reference.endsWith(".gif"))
 			decodeGif(item.reference).then((frames) => {
 				if (state.view !== view || !frames) return;
 				view.frames = frames;
@@ -400,9 +402,16 @@ async function main() {
 		window.heapsGltf?.setTime(Number($("v-slider").value) * state.view.duration);
 	});
 	$("v-notes").addEventListener("input", saveNote);
+	// Both pictures full screen, for a closer look; Esc leaves it.
+	const fullScreen = () => {
+		if (document.fullscreenElement) document.exitFullscreen();
+		else $("v-stage").requestFullscreen();
+	};
+	$("v-full").addEventListener("click", fullScreen);
 	document.addEventListener("keydown", (e) => {
 		if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
-		if (e.key === "ArrowLeft") step(-1);
+		if (e.key === "f" || e.key === "F") fullScreen();
+		else if (e.key === "ArrowLeft") step(-1);
 		else if (e.key === "ArrowRight") step(1);
 		else if (e.key === " " && state.view) {
 			e.preventDefault();

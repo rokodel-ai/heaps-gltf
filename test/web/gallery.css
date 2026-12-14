@@ -191,6 +191,13 @@ main {
 .frame img:not([src]), .frame [hidden] { display: none; }
 #webgl { width: 100%; height: 100%; display: block; }
 
+#v-stage { display: flex; flex-direction: column; gap: 12px; }
+#v-stage:fullscreen { background: var(--panel); padding: 16px 20px; box-sizing: border-box; }
+#v-stage:fullscreen .pair { flex: 1; min-height: 0; }
+#v-stage:fullscreen .pair figure { display: flex; flex-direction: column; min-height: 0; }
+#v-stage:fullscreen .frame { flex: 1; aspect-ratio: auto; min-height: 0; }
+#v-stage:fullscreen .frame img, #v-stage:fullscreen #v-ref-anim { width: 100%; height: 100%; }
+
 #v-controls { display: flex; flex-direction: column; gap: 10px; }
 #v-controls:empty { display: none; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

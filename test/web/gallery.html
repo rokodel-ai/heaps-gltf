@@ -29,25 +29,28 @@
 			<div class="row">
 				<button id="v-prev" type="button" title="Previous file (←)">‹ Previous</button>
 				<button id="v-next" type="button" title="Next file (→)">Next ›</button>
+				<button id="v-full" type="button" title="Both pictures full screen (F); Esc to leave">Full screen</button>
 				<a id="v-link" class="muted" href="#">Link to this file</a>
 			</div>
 			<h2 id="v-name">Pick a file</h2>
 			<p id="v-result" class="muted">Click a card to open it here. Drag to turn the model, scroll to zoom, right-drag to move it.</p>
 		</div>
-		<div class="pair">
-			<figure>
-				<figcaption>Reference</figcaption>
-				<div class="frame"><img id="v-ref" alt=""><canvas id="v-ref-anim" hidden></canvas></div>
-			</figure>
-			<figure>
-				<figcaption>heaps-gltf, live</figcaption>
-				<div class="frame"><canvas id="webgl"></canvas></div>
-			</figure>
-		</div>
-		<div id="v-time" class="row" hidden>
-			<button id="v-play" type="button">Pause</button>
-			<input id="v-slider" type="range" min="0" max="1" step="0.001" value="0" aria-label="Time">
-			<output id="v-clock">0.00 s</output>
+		<div id="v-stage">
+			<div class="pair">
+				<figure>
+					<figcaption>Reference</figcaption>
+					<div class="frame"><img id="v-ref" alt=""><canvas id="v-ref-anim" hidden></canvas></div>
+				</figure>
+				<figure>
+					<figcaption>heaps-gltf, live</figcaption>
+					<div class="frame"><canvas id="webgl"></canvas></div>
+				</figure>
+			</div>
+			<div id="v-time" class="row" hidden>
+				<button id="v-play" type="button">Pause</button>
+				<input id="v-slider" type="range" min="0" max="1" step="0.001" value="0" aria-label="Time">
+				<output id="v-clock">0.00 s</output>
+			</div>
 		</div>
 		<div id="v-controls"></div>
 		<ul id="v-warnings"></ul>
@@ -55,7 +58,7 @@
 			<span>Your notes on this file <span id="v-saved" class="muted"></span></span>
 			<textarea id="v-notes" rows="3" placeholder="What looks wrong? Saved as you type, to test/review-notes.json." disabled></textarea>
 		</label>
-		<p class="about">The shape test compares every triangle heaps-gltf draws, after skinning and morphing, with an independent glTF reader; colours are not tested. heaps-gltf draws with Heaps' PBR renderer under a plain grey studio light and a sun, set to match the references' brightness: the Asset Generator's still pictures, its animated ones (lit dimmer), and the sample models' screenshots (tone mapped). The references reflect a photo, so shine and reflections differ, most on metals.</p>
+		<p class="about">The shape test compares every triangle heaps-gltf draws, after skinning and morphing, with an independent glTF reader; colours are not tested. heaps-gltf draws with Heaps' PBR renderer. The Asset Generator's files are lit by a plain grey light and a sun, set to match the brightness of its still pictures and of its animated ones (lit dimmer). The sample models are lit by a photograph of a studio (<a href="https://polyhaven.com/a/studio_small_09">Studio Small 09</a>, CC0, from Poly Haven) and a sun from the upper left, and tone mapped as their screenshots are. Each reference was taken in its own viewer under its own light, so brightness, shine and reflections still differ, most on metals. A model that brings its own lights is drawn by them, with the studio dimmed and no sun. A sample's animated reference is a screen recording that plays at its own speed, not in step with the model.</p>
 		<p class="about">heaps-gltf, its tests and this page were written entirely by AI (Claude, by Anthropic). The source: <a href="https://github.com/rokodel-ai/heaps-gltf">github.com/rokodel-ai/heaps-gltf</a>.</p>
 	</aside>
 </main>
