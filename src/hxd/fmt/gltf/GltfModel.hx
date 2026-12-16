@@ -61,8 +61,13 @@ class GltfModel {
 	/**
 		A model from a file's bytes: a `.glb`, a `.gltf` or an HMD. A glTF file is converted here;
 		`resolve` gives the bytes of a file it names (a `.bin`, an image), or null.
+
+		`loadImage`, when given, makes the texture of an image file the model names, in place of
+		`resolve` and the decoder here: a loader that keeps what it made gives models that name
+		one picture one texture (and so one wrap and filter, the last model's).
 	**/
-	public static function fromBytes(name:String, bytes:Bytes, ?resolve:String->Null<Bytes>, ?options:ToHmd.ToHmdOptions):GltfModel {
+	public static function fromBytes(name:String, bytes:Bytes, ?resolve:String->Null<Bytes>, ?options:ToHmd.ToHmdOptions,
+			?loadImage:String->h3d.mat.Texture):GltfModel {
 		var hmd = bytes;
 		var warnings = [];
 		if (!isHmd(bytes)) {
@@ -75,7 +80,7 @@ class GltfModel {
 		final fs = res.entry.open();
 		final header = new hxd.fmt.hmd.Reader(fs).readHeader();
 		fs.close();
-		final m = new GltfModel(new GltfLibrary(res, header, extra, null, resolve), extra);
+		final m = new GltfModel(new GltfLibrary(res, header, extra, loadImage, resolve), extra);
 		m.warnings = warnings;
 		return m;
 	}

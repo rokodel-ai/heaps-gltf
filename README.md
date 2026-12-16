@@ -62,6 +62,8 @@ A model from bytes, converted as it is loaded:
 var model = GltfModel.fromBytes("fox.glb", bytes);
 // A .gltf with its .bin and images beside it: give their bytes by name.
 var model = GltfModel.fromBytes("fox.gltf", bytes, name -> files.get(name));
+// Many models that name one picture: make its texture once and give it to each.
+var model = GltfModel.fromBytes("tree.gltf", bytes, name -> files.get(name), null, path -> textureOnce(path));
 for (w in model.warnings) trace(w);
 ```
 
